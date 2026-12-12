@@ -15,6 +15,7 @@ import argparse, json, os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(ROOT, 'engine')
+MIN_CLIPS = 7   # different GIFs the cutting step needs (a clip never comes back within 6 shots)
 VIDEO_EXT = ('.gif', '.mp4', '.webm', '.mov', '.m4v')
 
 
@@ -95,6 +96,16 @@ def main():
                             '--dest', dest, '--count', str(min(45, shots)), '--scan', '150',
                             '--minutes', str(a.fetch_minutes)])
             n = len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
+            if n < MIN_CLIPS:   # too few to cut the edit: search much deeper once before giving up
+                print(f'   only {n} usable, searching deeper', flush=True)
+                subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
+                                '--dest', dest, '--count', str(min(45, shots)), '--scan', '600',
+                                '--minutes', str(a.fetch_minutes * 2)])
+                n = len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
+            if 0 < n < MIN_CLIPS:
+                print(f'QUESTION: I only found {n} usable Pinterest GIFs for “{kw}”, and an edit needs at least {MIN_CLIPS}. '
+                      f'Can you give an example for me of another way to search for them, like their full name?', flush=True)
+                sys.exit(4)
             if n == 0:
                 print(f'QUESTION: I couldn’t find usable Pinterest GIFs for “{kw}”. Can you check the spelling, '
                       f'or give an example for me of who you mean (their full name)?', flush=True)

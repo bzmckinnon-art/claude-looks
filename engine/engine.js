@@ -80,6 +80,10 @@
     },
   };
 
+  // Slowest tempo (beats per minute) that still counts as upbeat and high tempo: overlay cards are used only
+  // at or above it (user rule, 2026-12-12).
+  const OVERLAY_MIN_BPM = 115;
+
   // On-screen text styles a customer can pick. Rendering details live in engine/render.py (TEXT_STYLES).
   const TEXT_STYLES = {
     normal: { label: 'Normal', desc: 'TikTok classic caption: TikTok Sans SemiBold, white, thin black outline, centred low on the square (ref #2).' },
@@ -250,7 +254,11 @@
     const { analysis, fps = 30, seed = 1 } = o;
     const startOnFirstBeat = o.start === 'beat';
     const type = EDIT_TYPES[o.type] ? o.type : 'overlay';
-    const T = EDIT_TYPES[type];
+    // Overlay cards (intro stack + mid-song card moment) only on upbeat, high-tempo songs (user rule):
+    // below OVERLAY_MIN_BPM every clip is full frame, whatever the edit type.
+    const songBpm = 60 / analysis.period;
+    const overlayCards = songBpm >= OVERLAY_MIN_BPM;
+    const T = overlayCards ? EDIT_TYPES[type] : { ...EDIT_TYPES[type], intro: false, midCards: false };
     const { clean, rejected } = validateKeywords(o.keywords || []);
     if (!clean.length) throw new Error('No valid keywords. Allowed: ' + KEYWORDS.join(', '));
     const beats = analysis.beats, halves = analysis.halfBeats, P = analysis.period;
@@ -444,6 +452,7 @@
       text,
       total_frames: endFrame,
       cut_count: slots.length - 1,
+      overlay_cards: overlayCards,
       card_count: cardCount,
       clip_count: slots.length + cardCount,
       avg_clip_s: +(target / slots.length).toFixed(3),

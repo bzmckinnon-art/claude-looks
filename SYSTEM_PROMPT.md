@@ -71,6 +71,9 @@ Edit types the notes can switch to: `rapid` (“faster cuts”), `slow-burn` (�
 `montage` (“no overlay cards”). `versus` alternates male and female categories. A single named person uses the `muse` type,
 which is the overlay style with one person only.
 
+**Overlay cards only on upbeat, high-tempo songs:** the card-stack intro and the mid-song card moment are used only when
+the song is at least **115 BPM**. Below that every edit type uses full-frame clips only (no cards); every beat is still cut.
+
 ## 5. Beat lock (every type, every song)
 
 * Beats: a spectral-flux onset envelope at about 5.8 ms resolution, a constant-tempo grid fitted by grid search plus least-squares refinement,
