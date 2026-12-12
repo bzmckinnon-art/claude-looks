@@ -41,8 +41,8 @@ For every order, `engine/fetch_pinterest.py` searches Pinterest **right then** f
 (several queries in parallel), downloads the GIF pins into that order's own folder `work/<order>/`, vets them,
 renders, and **deletes the folder**. No clip library, and nothing is reused between orders. The uploaded song is deleted too.
 
-* **Person** (any name the customer types): a pin is used **only if its own Pinterest text names them**
-  (title, description, alt text, board name), so look-alikes and mislabelled people never get in. People are never identified from their faces.
+* **Person** (any name the customer types): any GIF the **Pinterest search for that name** returns can be used;
+  the pin text does not have to name them. People are never identified from their faces.
 * **Category** (`pretty boy`, `chad`, `stacy`): pin text describes the picture rather than naming the category,
   so selection is the Pinterest search itself plus the vetting below.
 * **Blocked pin text, every request:** shirtless, bikini, lingerie, underwear, nude, sexy, kiss, couple, cartoon, anime,

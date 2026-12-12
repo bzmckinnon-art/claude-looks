@@ -5,10 +5,8 @@ Nothing is stored between orders: each order gets its own fresh folder, deleted 
 
   python3 engine/fetch_pinterest.py --request "<what the customer typed>" --dest work/<order>/<style> --count 40
 
-PERSON (any name the customer types): a pin is used only if its own Pinterest text
-(title, description, alt text, board name, link text) names them, so look-alikes and mislabelled people never
-get in. CATEGORY (pretty boy / chad / stacy): pin text describes the picture rather than naming the category,
-so selection is the Pinterest search itself. Every request: pins whose text has blocked words (shirtless,
+PERSON or CATEGORY (whatever the customer types): selection is the Pinterest search itself. A pin does not
+have to name the person; any GIF the search returns for it can be used. Every request: pins whose text has blocked words (shirtless,
 lingerie, cartoon, meme, couple, kid...) are skipped, then every GIF is vetted automatically (vet()).
 Searches run in parallel.  Needs: pip install gallery-dl
 """
@@ -21,7 +19,7 @@ import render as R
 # Search queries and the words a pin's text must contain, per request.
 # names=None: a looks CATEGORY. Pin text describes the picture ("a young man smiling...") and almost never
 # names the category, so selection is the Pinterest search itself + automatic vetting. A PERSON (any name the
-# customer types) always needs its name in the pin text.
+# customer types) is handled the same way: the search results for the name, no name check on the pin text.
 REQUESTS = {
     'pretty_boy': {'queries': ['pretty boy gif', 'pretty boy aesthetic gif', 'pretty boy model gif', 'pretty boy face gif'],
                    'names': None},
@@ -49,10 +47,10 @@ def spec_for(req):
     s = slug(req)
     if s in REQUESTS:
         return s, REQUESTS[s]
-    # any other person or style the customer types: search it, and require its words in the pin text
-    words = [re.escape(w) for w in req.lower().split()]
+    # any other person or style the customer types: the Pinterest search results for it are used (like a
+    # category), the pin text does not have to name it; every GIF is still vetted automatically
     qs = ['gif', 'aesthetic gif', 'edit gif', 'gifs', 'icons gif', 'face gif', 'interview gif', 'photoshoot gif']
-    return s, {'queries': [f'{req} {q}' for q in qs], 'names': [r'\s*-?\s*'.join(words)]}
+    return s, {'queries': [f'{req} {q}' for q in qs], 'names': None}
 
 
 def pin_text(d):
