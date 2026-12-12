@@ -6,7 +6,7 @@ customer ("Can you give an example for me?") instead of a guess.
 """
 import re
 
-EXAMPLES = '“make it 10 seconds”, “faster cuts”, “slower cuts”, “no overlay cards”, “no blur”'
+EXAMPLES = '“make it 10 seconds”, “faster cuts”, “slower cuts”, “lots of overlays”, “no overlay cards”, “no blur”'
 FILLER = re.compile(r"\b(please|pls|plz|thanks|thank you|thx|can you|could you|i want|i'd like|id like|i would like|"
                     r"make|it|the|a|an|edit|video|to|be|is|of|my|me|for|with|just|so|and|also|but|keep|use|have|"
                     r"should|would|really|very|bit|little|more|less|lot|lots|some|kinda|kind|abit|ok|okay|hey|hi|"
@@ -34,15 +34,20 @@ INTENTS = [
     ('type', 'slow-burn', r'\b(slow(er)?|calm(er)?|fewer cuts|less cuts|chill|relaxed)\b'),
     ('type', 'montage', r'\b(no (overlay|overlays|cards?|stack)|without (the )?(overlay|overlays|cards?)|full ?screen( clips)? only)\b'),
     ('transition', 'none', r'\b(no blur|without blur|hard cuts?|no transitions?|clean cuts?)\b'),
+    ('overlays', 'heavy', r'\b(hella|lots of|lot of|loads of|tons of|so many|many|more|heavy|extra|max|maximum|crazy|insane|a ton of)'
+                          r' (photo )?(overlays?|cards?)\b|\b(overlays?|cards?) (everywhere|throughout|the whole (time|way|edit|song)|all (the )?way through)\b'),
+    ('sync', 'music', r'\b(that |which )?(shift|shifts|move|moves|change|changes|switch|switches|go|goes|hit|hits)'
+                      r' (with|to|on) (the )?(music|beat|beats|song|sound|rhythm)\b'),
     ('length_word', 'full', r'\b(full song|whole song|entire song|full length)\b'),
 ]
 
 
-LABEL = {'rapid': 'faster cuts', 'slow-burn': 'slower cuts', 'montage': 'no overlay cards', 'none': 'no blur'}
+LABEL = {'rapid': 'faster cuts', 'slow-burn': 'slower cuts', 'montage': 'no overlay cards', 'none': 'no blur',
+         'heavy': 'lots of overlays', 'music': 'cuts with the music'}
 
 
 def read_notes(notes):
-    out = {'seconds': None, 'type': None, 'transition': None, 'question': None}
+    out = {'seconds': None, 'type': None, 'transition': None, 'overlays': None, 'sync': None, 'question': None}
     if not notes or not notes.strip():
         return out
     n = notes.strip().lower()

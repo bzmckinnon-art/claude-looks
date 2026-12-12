@@ -21,6 +21,8 @@ UPLOADS = os.path.join(ROOT, 'uploads')
 ORDERS = os.path.join(ROOT, 'out', 'orders')
 AUDIO_EXT = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.mov', '.webm')
 MAX_UPLOAD = 60 * 1024 * 1024
+VIDEO_EXT = ('.mp4', '.mov', '.webm', '.m4v')
+INSPO = {}   # token -> (path, time) for inspiration edits uploaded before the order
 JOBS = {}
 LOCK = threading.Lock()   # one render at a time (CPU bound)
 PUBLIC = ('id', 'status', 'log', 'progress', 'error', 'question', 'video', 'style')
@@ -32,6 +34,8 @@ def run_job(job):
         cmd = [sys.executable, '-u', os.path.join(ROOT, 'engine', 'make_edit.py'),
                '--style', job['style'], '--song', job['song'], '--out', job['out'],
                '--text', job['text'], '--text-style', job['text_style'], '--notes', job['notes']]
+        if job.get('inspo'):
+            cmd += ['--inspo', job['inspo']]
         p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         for line in p.stdout:
             line = line.rstrip()
@@ -50,10 +54,12 @@ def run_job(job):
         if not ok and not q:
             job['error'] = 'Something went wrong while making your edit. Please try again.'
         job['progress'] = ''
-        try:
-            os.remove(job['song'])   # the upload is not kept
-        except OSError:
-            pass
+        for f in (job['song'], job.get('inspo')):   # uploads are not kept
+            try:
+                if f:
+                    os.remove(f)
+            except OSError:
+                pass
 
 
 class H(BaseHTTPRequestHandler):
@@ -125,7 +131,44 @@ class H(BaseHTTPRequestHandler):
             return self.send_video(j['out'], m.group(1))
         self.send(404, {'error': 'not found'})
 
+    def read_upload(self, n, path):
+        with open(path, 'wb') as f:
+            left = n
+            while left:
+                chunk = self.rfile.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        return left == 0
+
+    def post_inspo(self):
+        """An inspiration edit, uploaded on its own; the order then names it by its token."""
+        name = os.path.basename(unquote(self.headers.get('X-Filename', 'inspo.mp4')))
+        ext = os.path.splitext(name)[1].lower()
+        n = int(self.headers.get('Content-Length', 0) or 0)
+        if ext not in VIDEO_EXT or not n or n > MAX_UPLOAD:
+            self.close_connection = True
+            return self.send(400, {'error': 'Use an MP4, MOV or WEBM video under 60 MB for the inspiration edit.', 'field': 'inspo'})
+        for t, (f, when) in list(INSPO.items()):   # forget ones never used in an order after an hour
+            if time.time() - when > 3600:
+                INSPO.pop(t, None)
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+        token = uuid.uuid4().hex[:16]
+        os.makedirs(UPLOADS, exist_ok=True)
+        path = os.path.join(UPLOADS, 'inspo_' + token + ext)
+        if not self.read_upload(n, path):
+            os.remove(path)
+            return self.send(400, {'error': 'The inspiration edit didn’t finish uploading. Please try again.', 'field': 'inspo'})
+        INSPO[token] = (path, time.time())
+        self.send(200, {'inspo': token})
+
     def do_POST(self):
+        if self.path == '/api/inspo':
+            return self.post_inspo()
         if self.path != '/api/order':
             return self.send(404, {'error': 'not found'})
         try:
@@ -163,21 +206,20 @@ class H(BaseHTTPRequestHandler):
             return refuse({'error': 'That file is over 60 MB. Please use a shorter or compressed file.', 'field': 'song'})
         if text_style != 'normal':
             return refuse({'error': 'Unknown text style.'})
+        inspo = None
+        if order.get('inspo'):
+            inspo = INSPO.pop(str(order['inspo']), (None, 0))[0]
+            if not inspo or not os.path.exists(inspo):
+                return refuse({'error': 'Your inspiration edit expired. Please add it again.', 'field': 'inspo'})
         jid = uuid.uuid4().hex[:12]
         os.makedirs(UPLOADS, exist_ok=True)
         os.makedirs(ORDERS, exist_ok=True)
         song = os.path.join(UPLOADS, jid + ext)
-        with open(song, 'wb') as f:
-            left = n
-            while left:
-                chunk = self.rfile.read(min(1 << 20, left))
-                if not chunk:
-                    break
-                f.write(chunk)
-                left -= len(chunk)
+        self.read_upload(n, song)
         job = {'id': jid, 'status': 'queued', 'log': [], 'progress': '', 'error': '', 'question': '', 'video': f'/video/{jid}.mp4',
                'style': style, 'song': song, 'text': str(order.get('text', ''))[:200], 'text_style': text_style,
-               'notes': str(order.get('notes', ''))[:500], 'out': os.path.join(ORDERS, jid + '.mp4'), 'created': time.time()}
+               'notes': str(order.get('notes', ''))[:500], 'out': os.path.join(ORDERS, jid + '.mp4'), 'created': time.time(),
+               'inspo': inspo}
         JOBS[jid] = job
         threading.Thread(target=run_job, args=(job,), daemon=True).start()
         self.send(200, {'id': jid})

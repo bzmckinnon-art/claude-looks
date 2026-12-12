@@ -38,6 +38,7 @@ def main():
     ap.add_argument('--out', default=None)
     ap.add_argument('--fetch-minutes', type=float, default=3, help='Pinterest search time budget per style')
     ap.add_argument('--keep-clips', action='store_true', help='keep work/<order>/ (debugging)')
+    ap.add_argument('--inspo', default=None, help='an inspiration edit (video file) to take pace and overlays from')
     ap.add_argument('--seed', default=str(int(time.time()) % 100000))
     a = ap.parse_args()
     os.chdir(ROOT)
@@ -52,6 +53,19 @@ def main():
         print('QUESTION: ' + q, flush=True)
         sys.exit(4)
     seconds = notes['seconds']
+    if notes['overlays'] == 'heavy' and notes['type'] == 'montage':
+        print('QUESTION: Your notes ask for lots of overlays and also no overlay cards. Which one do you want? '
+              'For example “lots of overlays” or “no overlay cards”.', flush=True)
+        sys.exit(4)
+    inspo = {}
+    if a.inspo:
+        r = subprocess.run([sys.executable, os.path.join(ENGINE, 'inspo.py'), a.inspo], capture_output=True, text=True)
+        if r.returncode:
+            print('QUESTION: I couldn’t read the inspiration edit you added. Can you upload it again as an mp4 video?', flush=True)
+            sys.exit(4)
+        inspo = json.loads(r.stdout.strip().splitlines()[-1])
+        step(f'inspiration edit: {inspo["bpm"]} BPM, {inspo["cuts_per_beat"]} cuts a beat, cards {inspo["cards"]}'
+             + (f' -> {inspo["type"]} pace' if inspo['type'] else '') + f', overlays {inspo["overlays"]}')
     tag = time.strftime('%Y%m%d_%H%M%S') + '_' + slug(style)
     out = a.out or os.path.join('out', 'orders', tag + '.mp4')
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -59,7 +73,11 @@ def main():
     os.makedirs('plans', exist_ok=True)
 
     categories = {'pretty boy', 'chad', 'stacy', 'looksism', 'prettyboy', 'pretty boys', 'chads', 'stacys'}
-    etype = a.type or notes['type'] or ('overlay' if style.lower() in categories else 'muse')
+    etype = a.type or notes['type'] or inspo.get('type') or ('overlay' if style.lower() in categories else 'muse')
+    # overlays: the notes win (the customer asked). An inspiration edit with no cards turns cards off;
+    # otherwise the tempo rule decides (cards only at >= 115 BPM), so an inspiration never forces
+    # cards onto a slow song.
+    overlays = notes['overlays'] or ('none' if inspo.get('overlays') == 'none' else None)
 
     step(f'1/3 plan: style "{style}", edit type {etype}, '
          + (f'{seconds:g}s (from notes)' if seconds else 'whole song') + (f', text "{a.text}"' if a.text else ', no text'))
@@ -71,6 +89,8 @@ def main():
         cmd += ['--seconds', str(seconds)]
     if notes['transition']:
         cmd += ['--transition', notes['transition']]
+    if overlays and etype != 'montage':
+        cmd += ['--overlays', overlays]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         err = (r.stderr.strip().splitlines() or ['?'])[-1]

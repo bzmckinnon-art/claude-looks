@@ -28,6 +28,7 @@ const plan = E.buildPlan({
   fadeSeconds: args.fade != null ? +args.fade : 2,
   seed: +(args.seed || 1),
   start: args.start || 'pickup',
+  overlays: args.overlays,   // heavy | normal | none; default: by tempo (OVERLAY_MIN_BPM)
 });
 plan.audio.file = args.audio;
 if (args.transition === 'none' || args.transition === 'blur') plan.transition = args.transition;

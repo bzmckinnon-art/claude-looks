@@ -27,7 +27,7 @@ If installing rapidocr pulls in `opencv-python` 5.x, uninstall it and reinstall 
 | **Edit style** | yes | Who or what the edit is about, **Whatever the customer types**: any person, look or vibe. The GIFs found on Pinterest for it make the edit. Built-in categories: `pretty boy`, `chad`, `stacy`, `looksism` (= all three). |
 | **Song** | yes | The customer imports the file (mp3, wav, m4a, aac, ogg, flac, mp4, mov, webm; max 60 MB). The video is **exactly as long as the song**, with a **2 s audio fade-out**. Never looped or padded. |
 | **Text on screen** + **Text style** | no | Shown **exactly as the customer typed it**, word for word (only wrapped to fit). Empty means no text. The system **never writes its own text**. Text style `Normal` is the only option for now. |
-| **Additional notes** | no | Understood: video length (“make it 10 seconds”, “0:12”, “length 20”), “faster cuts”, “slower cuts”, “no overlay cards”, “no blur / hard cuts”, “full song”. |
+| **Additional notes** | no | Understood: video length (“make it 10 seconds”, “0:12”, “length 20”), “faster cuts”, “slower cuts”, “no overlay cards”, “lots of overlays” (also “hella overlays”, “overlays everywhere”), “shift with the music”, “no blur / hard cuts”, “full song”. Optional **inspiration edit** (video upload): we read its cut pace and overlays, never its clips. |
 
 **Ask, don't guess.** When the system doesn't understand something, it asks the customer before doing any work,
 e.g. *“I didn’t understand ‘make it vintage’ in your notes. Can you give an example for me? I can do things like…”*.
@@ -73,6 +73,9 @@ which is the overlay style with one person only.
 
 **Overlay cards only on upbeat, high-tempo songs:** the card-stack intro and the mid-song card moment are used only when
 the song is at least **115 BPM**. Below that every edit type uses full-frame clips only (no cards); every beat is still cut.
+Exceptions: when the customer's notes ask for “lots of overlays”, cards stack in on every bar, at any tempo (the customer
+asked); “no overlay cards” turns them off. An inspiration edit can set the cut pace (faster/slower than our normal pace)
+and can turn cards off when it has none, but never forces cards onto a slow song. Notes always win over the inspiration.
 
 ## 5. Beat lock (every type, every song)
 

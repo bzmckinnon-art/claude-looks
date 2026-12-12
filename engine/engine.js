@@ -256,9 +256,15 @@
     const type = EDIT_TYPES[o.type] ? o.type : 'overlay';
     // Overlay cards (intro stack + mid-song card moment) only on upbeat, high-tempo songs (user rule):
     // below OVERLAY_MIN_BPM every clip is full frame, whatever the edit type.
+    // o.overlays (what the customer asked for, in the notes or through an inspiration edit) wins over the tempo rule:
+    // 'heavy' = card stacks on every bar, 'normal' = the type's own cards, 'none' = no cards.
     const songBpm = 60 / analysis.period;
-    const overlayCards = songBpm >= OVERLAY_MIN_BPM;
-    const T = overlayCards ? EDIT_TYPES[type] : { ...EDIT_TYPES[type], intro: false, midCards: false };
+    const overlayMode = o.overlays === 'heavy' || o.overlays === 'normal' || o.overlays === 'none' ? o.overlays
+      : (songBpm >= OVERLAY_MIN_BPM ? 'normal' : 'none');
+    const overlayCards = overlayMode !== 'none';
+    const base = EDIT_TYPES[type];
+    const T = overlayMode === 'none' ? { ...base, intro: false, midCards: false }
+      : overlayMode === 'heavy' ? { ...base, intro: true, midCards: true, everyBar: true } : base;
     const { clean, rejected } = validateKeywords(o.keywords || []);
     if (!clean.length) throw new Error('No valid keywords. Allowed: ' + KEYWORDS.join(', '));
     const beats = analysis.beats, halves = analysis.halfBeats, P = analysis.period;
@@ -319,22 +325,28 @@
       // no intro: first cut on beat 1, a pickup clip covers the audio before it if it is >= half a beat
       bodyCuts.push(0);
     } else bodyCuts.push(bodyStartQ);
-    let midQ = null;
-    if (T.midCards) {
+    // card moments: a 2-beat base clip with cards stacked on it on the half beats (ref #1 mid-song moment)
+    const cardMoments = new Set();
+    if (T.everyBar) {
+      // heavy overlays: a card moment on every bar (each downbeat in the body with 2 beats left)
+      beats.forEach((b, i) => { if (b.downbeat && 4 * i >= bodyStartQ && b.t + 2 * P < lastCutT) cardMoments.add(4 * i); });
+    } else if (T.midCards) {
       // the downbeat nearest 55% of the song, inside the body
       const want = audioStart + 0.55 * target;
       let best = -1;
       beats.forEach((b, i) => { if (b.downbeat && 4 * i > bodyStartQ + 8 && b.t + 2 * P < lastCutT && (best < 0 || Math.abs(b.t - want) < Math.abs(beats[best].t - want))) best = i; });
-      if (best >= 0) midQ = 4 * best;
+      if (best >= 0) cardMoments.add(4 * best);
     }
+    const nextMoment = (q) => { let m = null; for (const c of cardMoments) if (c > q && (m === null || c < m)) m = c; return m; };
     let q = bodyCuts[0];
     while (true) {
       const i = Math.floor(q / 4);
       let step = unitQ;
-      if (q === midQ) step = 8;                               // card moment: 2 beats
+      if (cardMoments.has(q)) step = 8;                       // card moment: 2 beats
       else if (T.flurry && isFlurryBeat(i)) step = Math.max(1, unitQ / 2);
-      // never step over the card moment
-      if (midQ != null && q < midQ && q + step > midQ) step = midQ - q;
+      // never step over a card moment
+      const nm = nextMoment(q);
+      if (nm != null && q + step > nm) step = nm - q;
       if (T.burst && unitQ === 4 && step === 4 && q % 4 === 0 && halves[i] && halves[i].hit && !(beats[i] && beats[i].downbeat)) {
         if (tAt(q + 2) < lastCutT) bodyCuts.push(q + 2);
       }
@@ -413,9 +425,9 @@
           slot.cards.push(makeCard(cq, clearF)); last = f;
         }
         slot.intro_clear_frame = clearF;
-      } else if (c.q === midQ) {
+      } else if (cardMoments.has(c.q)) {
         let last = startFrame;
-        for (let cq = midQ + 2; cq < midQ + 8 && slot.cards.length < 3; cq += 2) {   // a card every half beat
+        for (let cq = c.q + 2; cq < c.q + 8 && slot.cards.length < 3; cq += 2) {   // a card every half beat
           const f = frameOf(tAt(cq));
           if (f - last < minFrames || nextFrame - f < minFrames) continue;
           slot.cards.push(makeCard(cq, nextFrame)); last = f;
@@ -453,6 +465,7 @@
       total_frames: endFrame,
       cut_count: slots.length - 1,
       overlay_cards: overlayCards,
+      overlays: overlayMode,
       card_count: cardCount,
       clip_count: slots.length + cardCount,
       avg_clip_s: +(target / slots.length).toFixed(3),

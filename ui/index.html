@@ -75,6 +75,8 @@
   .drop-text span { color: var(--ink-3); font-size: 13px; }
   .drop-change { margin-left: auto; color: var(--red); font-weight: 700; font-size: 13px; display: none; }
   .drop.has .drop-change { display: block; }
+  .inspo-drop { margin-top: 12px; padding: 14px 18px; }
+  .inspo-drop .opt { font-weight: 500; }
 
   .text-row { display: grid; grid-template-columns: 1fr 168px; gap: 12px; align-items: start; }
   @media (max-width: 560px) { .text-row { grid-template-columns: 1fr; } }
@@ -201,9 +203,16 @@
 
     <div class="step" style="border-bottom:0">
       <div class="step-head"><span class="num">4</span><label class="title" for="notes">Additional notes<span class="opt">optional</span></label></div>
-      <p class="hint">Anything extra, like “make it 10 seconds”, “faster cuts”, “slower cuts”, “no overlay cards” or “no blur”. Without a length, the edit is as long as your song.</p>
+      <p class="hint">Anything extra, like “make it 10 seconds”, “faster cuts”, “slower cuts”, “lots of overlays”, “no overlay cards” or “no blur”. Without a length, the edit is as long as your song.</p>
       <div class="body"><textarea id="notes" maxlength="300" placeholder="e.g. make it 10 seconds"></textarea>
-        <div class="ask" id="notes-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div></div>
+        <div class="ask" id="notes-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
+        <label class="drop inspo-drop" id="inspo-drop" for="inspo">
+          <input type="file" id="inspo" accept=".mp4,.mov,.webm,.m4v,video/*">
+          <span class="drop-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/></svg></span>
+          <span class="drop-text"><b id="insponame">Add an inspiration edit <span class="opt">optional</span></b><span id="inspometa">An edit you like · we match its cut pace and overlays · MP4, MOV · max 60 MB</span></span>
+          <span class="drop-change" id="inspo-remove">Remove</span>
+        </label>
+        <p class="field-err" id="inspo-err" role="alert"></p></div>
     </div>
 
     <div class="submit">
@@ -260,8 +269,9 @@ $('text').addEventListener('input', syncText);
 
 // ---------- edit style
 $('style').addEventListener('input', () => clearErr('style'));
-function setErr(k, msg) { $(k + '-err').textContent = msg; $(k + '-err').classList.add('show'); (k === 'song' ? $('drop') : $(k)).classList.add('invalid'); }
-function clearErr(k) { $(k + '-err').classList.remove('show'); (k === 'song' ? $('drop') : $(k)).classList.remove('invalid'); }
+const errBox = (k) => k === 'song' ? $('drop') : k === 'inspo' ? $('inspo-drop') : $(k);
+function setErr(k, msg) { $(k + '-err').textContent = msg; $(k + '-err').classList.add('show'); errBox(k).classList.add('invalid'); }
+function clearErr(k) { $(k + '-err').classList.remove('show'); errBox(k).classList.remove('invalid'); }
 
 // ---------- song
 const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
@@ -289,6 +299,27 @@ $('song').addEventListener('change', (e) => setFile(e.target.files[0]));
 ['dragenter', 'dragover'].forEach(ev => $('drop').addEventListener(ev, (e) => { e.preventDefault(); if (!busy) $('drop').classList.add('over'); }));
 ['dragleave', 'drop'].forEach(ev => $('drop').addEventListener(ev, (e) => { e.preventDefault(); $('drop').classList.remove('over'); if (ev === 'drop' && !busy && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); }));
 ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, (e) => e.preventDefault()));
+
+// ---------- inspiration edit (optional): we read its cut pace and overlays, never its clips
+let inspoFile = null;
+const INSPO_EXT = ['mp4', 'mov', 'webm', 'm4v'];
+function resetInspo() { inspoFile = null; $('inspo-drop').classList.remove('has'); $('insponame').innerHTML = 'Add an inspiration edit <span class="opt">optional</span>'; $('inspometa').textContent = 'An edit you like · we match its cut pace and overlays · MP4, MOV · max 60 MB'; $('inspo').value = ''; }
+function setInspo(f) {
+  clearErr('inspo');
+  if (!f) return;
+  const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+  if (!INSPO_EXT.includes(ext)) { resetInspo(); return setErr('inspo', 'Use an MP4, MOV or WEBM video for the inspiration edit.'); }
+  if (f.size > MAX) { resetInspo(); return setErr('inspo', 'That video is over 60 MB. Please use a shorter one.'); }
+  if (f.size === 0) { resetInspo(); return setErr('inspo', 'That file is empty.'); }
+  inspoFile = f;
+  $('insponame').textContent = f.name;
+  $('inspometa').textContent = mb(f.size) + ' · inspiration edit';
+  $('inspo-drop').classList.add('has');
+}
+$('inspo').addEventListener('change', (e) => setInspo(e.target.files[0]));
+$('inspo-remove').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (!busy) { resetInspo(); clearErr('inspo'); } });
+['dragenter', 'dragover'].forEach(ev => $('inspo-drop').addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); if (!busy) $('inspo-drop').classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => $('inspo-drop').addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); $('inspo-drop').classList.remove('over'); if (ev === 'drop' && !busy && e.dataTransfer.files[0]) setInspo(e.dataTransfer.files[0]); }));
 
 // ---------- progress
 function stage(i, pct, detail) {
@@ -333,10 +364,19 @@ $('f').addEventListener('submit', async (e) => {
   if (window.innerWidth <= 900) $('progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
   const order = { style, filename: file.name, text: $('text').value.replace(/\s+$/, ''), text_style: $('textstyle').value, notes: $('notes').value.trim() };
   try {
+    if (inspoFile) {
+      stage(0, 2, 'Uploading your inspiration edit…');
+      const ri = await fetch('/api/inspo', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(inspoFile.name) }, body: inspoFile });
+      let ji = {}; try { ji = await ri.json(); } catch (_) {}
+      if (!ri.ok) { setBusy(false); hideProgress(); return setErr('inspo', ji.error || 'The inspiration edit didn’t upload. Please try again.'); }
+      order.inspo = ji.inspo;
+      stage(0, 3, 'Uploading ' + file.name + '…');
+    }
     const r = await fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Order': encodeURIComponent(JSON.stringify(order)) }, body: file });
     let j = {}; try { j = await r.json(); } catch (_) {}
     if (j.question) return askBack(j.field, j.question);
-    if (!r.ok) { if (j.field === 'song') { setBusy(false); hideProgress(); return setErr('song', j.error); } throw new Error(j.error || 'Something went wrong. Please try again.'); }
+    if (!r.ok) { if (j.field === 'inspo') { setBusy(false); hideProgress(); return setErr('inspo', j.error); }
+      if (j.field === 'song') { setBusy(false); hideProgress(); return setErr('song', j.error); } throw new Error(j.error || 'Something went wrong. Please try again.'); }
     stage(1, 8, 'Analysing the beat…');
     poll(j.id, 0);
   } catch (err) { fail(err.message === 'Failed to fetch' ? 'Can’t reach the editor. Check your connection and try again.' : err.message); }
