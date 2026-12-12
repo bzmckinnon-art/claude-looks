@@ -93,8 +93,9 @@ def _faces(img):
     return sorted((int(r[2]) for r in f), reverse=True), min(h, w)
 
 
-def thumbs(path):
-    frames, _ = R.read_all(path)
+def thumbs(path, frames=None):
+    if frames is None:
+        frames, _ = R.read_all(path)
     if not frames:
         return None
     return np.stack([cv2.resize(cv2.cvtColor(frames[int(len(frames) * q)], cv2.COLOR_BGR2GRAY), (24, 24),
@@ -110,7 +111,8 @@ def burned_in_text(frames):
     global _OCR
     if _OCR is None:
         from rapidocr_onnxruntime import RapidOCR
-        _OCR = RapidOCR()
+        n = int(os.environ.get('OCR_THREADS', 1))   # see cv2.setNumThreads in render.py
+        _OCR = RapidOCR(intra_op_num_threads=n, inter_op_num_threads=n)
     for q in (0.2, 0.5, 0.8):
         f = frames[min(len(frames) - 1, int(len(frames) * q))]
         k = 640 / max(f.shape[:2])
@@ -127,7 +129,7 @@ def vet(path, kept=None):
     """-> (ok, reason). Rules: moves (not a still), not choppy, clear face in most of the GIF, one dominant
     person, close-up / medium close-up (not a wide shot), a usable window without internal cuts,
     not a re-upload of a clip already kept for this order (kept: name -> thumbs)."""
-    c = R.Clip(path)
+    c = R.Clip(path, min_seen=0.6)
     if not c.ok:
         return False, c.why
     seen = sum(1 for v in c.hits.values() if v) / len(c.hits)
@@ -135,7 +137,7 @@ def vet(path, kept=None):
         return False, f'face visible in only {seen:.0%} of the GIF'
     if c.window(max(3, int(c.fps * 0.5))) is None:
         return False, 'no clean 0.5 s window (internal cuts everywhere)'
-    frames, _ = R.read_all(path)
+    frames, _ = R.read_all(path)   # (decoded once here for the remaining checks and the thumbnails)
     idx = np.linspace(0, len(frames) - 1, min(16, len(frames))).astype(int)
     sizes, multi = [], 0
     for i in idx:
@@ -151,7 +153,7 @@ def vet(path, kept=None):
     txt = burned_in_text(frames)
     if txt:
         return False, f'text on the GIF ("{txt[:20]}")'
-    t = thumbs(path)
+    t = thumbs(path, frames)
     for name, o in (kept or {}).items():
         if float(np.mean(np.abs(o - t))) < 9:
             return False, f'duplicate of {name}'

@@ -20,6 +20,8 @@ Each slot / card starts on exactly the frame the planner put on the beat.
 import argparse, json, os, re, subprocess, sys
 import cv2
 import numpy as np
+# Hosts often show many cores but allow a fraction of one: extra threads only fight over it.
+cv2.setNumThreads(int(os.environ.get('CV_THREADS', 1)))
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,8 +111,10 @@ class Clip:
     """Analysis of one GIF: motion, internal cuts, face track. Frames are not kept."""
     FIELDS = ('ok', 'why', 'fps', 'n', 'h', 'w', 'hits', 'cut_after', 'seam_ok')
 
-    def __init__(self, path):
-        self.path, self.ok, self.why = path, False, ''
+    def __init__(self, path, min_seen=None):
+        """min_seen: share of sampled frames that must show a face (vetting). Sampling stops as soon as that
+        can no longer be reached: the GIF is rejected either way, without the remaining detections."""
+        self.path, self.ok, self.why, self.min_seen = path, False, '', min_seen
         cache = path + '.clip.json'
         try:   # analysed once while gathering; the render reuses it instead of decoding + detecting again
             d = json.load(open(cache))
@@ -160,7 +164,17 @@ class Clip:
             g[-1].std() > 3 and g[0].std() > 3 and float(np.corrcoef(g[-1], g[0])[0, 1]) < 0.3)
         self.h, self.w = frames[0].shape[:2]
         sample = sorted(set(np.linspace(0, self.n - 1, min(40, self.n)).astype(int).tolist()))
-        self.hits = {i: detect_face(frames[i]) for i in sample}
+        need = int(np.ceil(self.min_seen * len(sample))) if self.min_seen else 0
+        order = [i for st in range(4) for i in sample[st::4]]   # spread over the GIF first
+        found = 0
+        self.hits = {}
+        for done, i in enumerate(order, 1):
+            self.hits[i] = detect_face(frames[i])
+            found += bool(self.hits[i])
+            if need and found + (len(order) - done) < need:
+                self.ok = False
+                self.why = f'face visible in under {self.min_seen:.0%} of the GIF'; return
+        self.hits = dict(sorted(self.hits.items()))
         if sum(1 for v in self.hits.values() if v) < max(1, len(sample) // 3):
             self.why = 'no clear face'; return
         self.ok = True
