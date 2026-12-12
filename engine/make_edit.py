@@ -93,13 +93,13 @@ def main():
             # own process: the face + text detectors it loads are freed before the render starts
             dest = os.path.join(work, slug(kw))
             subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
-                            '--dest', dest, '--count', str(min(45, shots)), '--scan', '150',
+                            '--dest', dest, '--count', str(shots), '--scan', '150' if shots <= 60 else '300',
                             '--minutes', str(a.fetch_minutes)])
             n = len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
-            if n < MIN_CLIPS:   # too few to cut the edit: search much deeper once before giving up
-                print(f'   only {n} usable, searching deeper', flush=True)
+            if n < shots:   # a different GIF for every shot (no repeats) when Pinterest has enough: search deeper once
+                print(f'   {n} usable for {shots} shots, searching deeper so no clip repeats', flush=True)
                 subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
-                                '--dest', dest, '--count', str(min(45, shots)), '--scan', '600',
+                                '--dest', dest, '--count', str(shots), '--scan', '600',
                                 '--minutes', str(a.fetch_minutes * 2)])
                 n = len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
             if 0 < n < MIN_CLIPS:

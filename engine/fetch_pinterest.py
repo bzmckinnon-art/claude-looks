@@ -213,6 +213,14 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
 
     lock = threading.Lock()
     files, hashes = [], set()
+    # a second, deeper search into the same folder keeps what it already has and never re-tries a pin
+    tried_path = os.path.join(dest, 'tried.txt')
+    tried = set(open(tried_path).read().split()) if os.path.exists(tried_path) else set()
+    have = sorted(f for f in os.listdir(dest) if f.endswith('.gif'))
+    hashes |= {f[:-4] for f in have}
+    match = [(u, t) for u, t in match if u not in tried]
+    with open(tried_path, 'a') as f:
+        f.write(''.join(u + '\n' for u, _ in match[:max(count * 2, 30)]))
 
     def dl(item):   # each GIF goes straight to disk, so downloads never pile up in memory
         url, text = item
@@ -237,9 +245,9 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
         with lock:
             files.append(path)
     with cf.ThreadPoolExecutor(4 if vet_workers() == 1 else 8) as ex:
-        list(ex.map(dl, match[:max(count * 2, 30)]))
+        list(ex.map(dl, match[:max((count - len(have)) * 2, 30)]))
     files.sort()
-    kept, rejected = {}, {}
+    kept, rejected = {f: thumbs(os.path.join(dest, f)) for f in have}, {}
     workers = vet_workers()
 
     def results():
