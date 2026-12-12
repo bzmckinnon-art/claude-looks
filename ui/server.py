@@ -39,7 +39,10 @@ def run_job(job):
                 job['progress'] = line.strip()
                 continue
             job['log'].append(line)
+            if not line.startswith(('  slot', '  card')):
+                print(f"[{job['id']}] {line}", flush=True)   # shows in the host's logs
         p.wait()
+        print(f"[{job['id']}] finished with exit code {p.returncode}", flush=True)
         ok = p.returncode == 0 and os.path.exists(job['out'])
         q = next((l[len('QUESTION: '):] for l in job['log'] if l.startswith('QUESTION: ')), '')
         job['status'] = 'done' if ok else ('question' if q else 'failed')

@@ -53,23 +53,33 @@ ENC_THREADS = os.environ.get('ENC_THREADS', '1')
 ENC_PRESET = os.environ.get('ENC_PRESET', 'veryfast')
 
 
-def read_all(path):
+def read_all(path, keep=None, crop=None):
+    """-> (frames, fps). With keep (a set of frame numbers) -> ({number: frame}, fps): only those frames are held,
+    optionally cropped (side, x, y), so a render never holds a whole GIF in memory."""
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 10
     if fps <= 0 or fps > 120:
         fps = 10
-    frames, used = [], 0
-    while used < FRAME_BUDGET:
+    frames, kept, used, i = [], {}, 0, 0
+    last = max(keep) if keep else None
+    while used < FRAME_BUDGET and (last is None or i <= last):
         ok, f = cap.read()
         if not ok:
             break
         k = MAX_SIDE / max(f.shape[:2])
         if k < 1:
             f = cv2.resize(f, (max(2, int(f.shape[1] * k)), max(2, int(f.shape[0] * k))), interpolation=cv2.INTER_AREA)
-        frames.append(f)
-        used += f.nbytes
+        used += f.nbytes   # counted the same way with or without keep, so both see the same frames
+        if keep is None:
+            frames.append(f)
+        elif i in keep:
+            if crop:
+                side, x, y = crop
+                f = f[y:y + side, x:x + side].copy()
+            kept[i] = f
+        i += 1
     cap.release()
-    return frames, fps
+    return (frames if keep is None else kept), fps
 
 
 DETECT_SIDE = 360   # faces are found on a small copy (used faces fill >= 25% of the frame, so this is plenty)
@@ -238,7 +248,7 @@ def cast(plan, clips_dir, report):
                      f"(add GIFs to {os.path.join(clips_dir, slug(u['kw']))}/)")
         p, (st, crop) = pick
         history.setdefault(p, []).append((k, st))
-        u['path'], u['src_start'], u['crop'], u['src_fps'] = p, st, crop, cache[p].fps
+        u['path'], u['src_start'], u['crop'], u['src_fps'], u['src_n'] = p, st, crop, cache[p].fps, cache[p].n
         u['reuse'] = len(history[p]) - 1
     return uses
 
@@ -278,13 +288,13 @@ def motion_blur(img, horizontal=True, length=45):
 class Source:
     """Decoded frames of one use, mapped to output frames."""
     def __init__(self, u, fps, size, do_grade):
-        frames, _ = read_all(u['path'])
         side, x, y = u['crop']
-        # keep only the source frames this use shows (cropped), not the whole GIF
-        self.n_src = len(frames)
+        # decode only the source frames this use shows (cropped), never the whole GIF
+        self.n_src = u['src_n']
         need = {self._idx(u, k, fps) % self.n_src for k in range(u['n'] + 1)}
-        self.frames = {i: frames[i][y:y + side, x:x + side].copy() for i in need}
-        del frames
+        self.frames, _ = read_all(u['path'], keep=need, crop=(side, x, y))
+        if not self.frames:
+            raise RuntimeError(f"could not decode {u['path']}")
         self.u, self.fps, self.size, self.do_grade = u, fps, size, do_grade
         self.crop = (side, x, y)
 
@@ -323,8 +333,11 @@ _CMAPS = {}
 
 def _cmap(path):
     if path not in _CMAPS:
-        from fontTools.ttLib import TTFont
-        _CMAPS[path] = set(TTFont(path, fontNumber=0).getBestCmap()) if os.path.exists(path) else set()
+        try:
+            from fontTools.ttLib import TTFont
+            _CMAPS[path] = set(TTFont(path, fontNumber=0).getBestCmap()) if os.path.exists(path) else set()
+        except Exception:   # missing or unreadable font: its characters go to the next font in line
+            _CMAPS[path] = set()
     return _CMAPS[path]
 
 
@@ -356,10 +369,18 @@ def text_layer(content, style, S):
     k = S / 1080
     size, tr, sw, pitch, maxw = (st['size'] * k, st['tracking'] * k, max(1, round(st['stroke'] * k)),
                                  st['line_pitch'] * k, st['max_width'] * k)
-    emoji_src = ImageFont.truetype(EMOJI_FONT, 109) if os.path.exists(EMOJI_FONT) else None  # bitmap font: 109 px only
+    try:
+        emoji_src = ImageFont.truetype(EMOJI_FONT, 109)   # bitmap font: 109 px only
+    except Exception:
+        emoji_src = None
 
     def fonts(sz):
-        return ImageFont.truetype(st['font'], int(round(sz))), ImageFont.truetype(FALLBACK_FONT, int(round(sz)))
+        main = ImageFont.truetype(st['font'], int(round(sz)))
+        try:
+            fb = ImageFont.truetype(FALLBACK_FONT, int(round(sz)))
+        except Exception:
+            fb = main
+        return main, fb
 
     def emoji_img(cluster, sz):
         im = Image.new('RGBA', (300, 160), (0, 0, 0, 0))
