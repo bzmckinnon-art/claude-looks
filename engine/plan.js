@@ -1,0 +1,39 @@
+#!/usr/bin/env node
+// Build a beat-locked edit plan from a sound + edit type + keywords.
+// usage: node engine/plan.js --audio song.mp3 --category "pretty boy" [--type overlay] [--text "..."] [--text-style normal] [--seconds <default: whole song>] [--fade 2] [--fps 30] [--seed 1] [--out plans/x.json]
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const E = require('./engine.js');
+
+const args = {};
+for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+if (!args.audio) {
+  console.error('usage: node engine/plan.js --audio <mp3> --type <' + Object.keys(E.EDIT_TYPES).join('|') +
+    '> --category "<' + E.KEYWORDS.join(' | ') + '>" [--seconds <default: whole song>] [--fade 2] [--fps 30|60] [--text "on-screen text"] [--text-style normal] [--start pickup|beat] [--seed N] [--out file]');
+  process.exit(2);
+}
+const sr = 44100;
+const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', args.audio, '-ac', '1', '-ar', String(sr), '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
+const samples = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
+
+const analysis = E.analyzeAudio(samples, sr);
+const plan = E.buildPlan({
+  analysis,
+  type: args.type || 'overlay',
+  text: args.text || '',
+  textStyle: args['text-style'] || 'normal',
+  keywords: (args.category || args.keywords || 'looksism').split(','),
+  fps: +(args.fps || 30),
+  targetSeconds: args.seconds ? +args.seconds : undefined,   // default: the whole song
+  fadeSeconds: args.fade != null ? +args.fade : 2,
+  seed: +(args.seed || 1),
+  start: args.start || 'pickup',
+});
+plan.audio.file = args.audio;
+if (args.transition === 'none' || args.transition === 'blur') plan.transition = args.transition;
+if (plan.rejected_keywords.length) console.error('Rejected (not in niche list):', plan.rejected_keywords.join(', '));
+const out = args.out || `plans/plan_${plan.edit_type}_${Date.now()}.json`;
+fs.writeFileSync(out, JSON.stringify(plan, null, 2));
+console.log(`${out}: ${plan.bpm} BPM, ${plan.slots.length} clips + ${plan.card_count} cards (avg ${plan.avg_clip_s}s/clip), ${plan.cut_count} cuts, ` +
+  `${plan.audio.duration_s}s @ ${plan.fps}fps, max cut error ${plan.max_cut_error_ms} ms, beats hit ${plan.beats_hit}/${plan.beats_in_video}`);
+if (plan.beats_hit !== plan.beats_in_video) { console.error('beats not hit at frames ' + plan.beats_missed_frames.join(',')); process.exit(3); }

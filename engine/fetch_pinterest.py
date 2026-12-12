@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""
+Gather clips from Pinterest ON THE SPOT for what the customer typed as the edit style.
+Nothing is stored between orders: each order gets its own fresh folder, deleted after the render.
+
+  python3 engine/fetch_pinterest.py --request "<what the customer typed>" --dest work/<order>/<style> --count 40
+
+PERSON (any name the customer types): a pin is used only if its own Pinterest text
+(title, description, alt text, board name, link text) names them, so look-alikes and mislabelled people never
+get in. CATEGORY (pretty boy / chad / stacy): pin text describes the picture rather than naming the category,
+so selection is the Pinterest search itself. Every request: pins whose text has blocked words (shirtless,
+lingerie, cartoon, meme, couple, kid...) are skipped, then every GIF is vetted automatically (vet()).
+Searches run in parallel.  Needs: pip install gallery-dl
+"""
+import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request
+import cv2
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import render as R
+
+# Search queries and the words a pin's text must contain, per request.
+# names=None: a looks CATEGORY. Pin text describes the picture ("a young man smiling...") and almost never
+# names the category, so selection is the Pinterest search itself + automatic vetting. A PERSON (any name the
+# customer types) always needs its name in the pin text.
+REQUESTS = {
+    'pretty_boy': {'queries': ['pretty boy gif', 'pretty boy aesthetic gif', 'pretty boy model gif', 'pretty boy face gif'],
+                   'names': None},
+    'chad': {'queries': ['male model gif', 'handsome man gif', 'chad looksmax gif', 'male model face gif'],
+             'names': None},
+    'stacy': {'queries': ['female model gif', 'beautiful woman gif', 'model face gif', 'stacy looksmax gif'],
+              'names': None},
+}
+# Never download a pin whose text says any of these (every request).
+EXCLUDE = re.compile(r'shirtless|no shirt|topless|bikini|lingerie|underwear|swimsuit|naked|nude|\bbra\b|sexy|\bhot\b|'
+                     r'kiss|couple|boyfriend|girlfriend|cartoon|anime|webtoon|manhwa|manga|comic|drawing|\bart\b|'
+                     r'animation|meme|funny|gigachad|roblox|sims|game|\bkid\b|\bkids\b|child|baby|teen|'
+                     r'sunglass|glasses|shades|aviators', re.I)
+ALIASES = {'pretty boy': 'pretty_boy', 'prettyboy': 'pretty_boy'}
+TEXT_KEYS = ('title', 'grid_title', 'description', 'closeup_unified_description', 'closeup_description',
+             'auto_alt_text', 'seo_alt_text', 'alt_text', 'seo_title', 'link')
+
+
+def slug(req):
+    r = req.strip().lower()
+    return ALIASES.get(r, re.sub(r'[^a-z0-9]+', '_', r).strip('_'))
+
+
+def spec_for(req):
+    s = slug(req)
+    if s in REQUESTS:
+        return s, REQUESTS[s]
+    # any other person or style the customer types: search it, and require its words in the pin text
+    words = [re.escape(w) for w in req.lower().split()]
+    qs = ['gif', 'aesthetic gif', 'edit gif', 'gifs', 'icons gif', 'face gif', 'interview gif', 'photoshoot gif']
+    return s, {'queries': [f'{req} {q}' for q in qs], 'names': [r'\s*-?\s*'.join(words)]}
+
+
+def pin_text(d):
+    out = [d[k] for k in TEXT_KEYS if isinstance(d.get(k), str)]
+    b = d.get('board')
+    if isinstance(b, dict) and b.get('name'):
+        out.append(str(b['name']))
+    rs = d.get('rich_summary')
+    if isinstance(rs, dict) and rs.get('display_name'):
+        out.append(str(rs['display_name']))
+    return ' | '.join(t for t in out if t)
+
+
+def search(query, scan, timeout=300):
+    url = 'https://www.pinterest.com/search/pins/?q=' + query.replace(' ', '%20') + '&rs=typed'
+    try:
+        r = subprocess.run(['gallery-dl', '--range', f'1-{scan}', '-j', url], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return []
+    try:
+        data = json.loads(r.stdout or '[]')
+    except json.JSONDecodeError:
+        return []
+    pins = []
+    for e in data:
+        if isinstance(e, list) and len(e) >= 3 and isinstance(e[1], str) and e[1].endswith('.gif') and isinstance(e[2], dict):
+            pins.append((e[1], pin_text(e[2])))
+    return pins
+
+
+# ------------------------------------------------------------------ automatic vetting (no human in the loop)
+def _faces(img):
+    k = min(1.0, 480 / max(img.shape[:2]))
+    im = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
+    g = cv2.equalizeHist(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
+    h, w = g.shape
+    f = R.DETECTORS[0].detectMultiScale(g, 1.1, 6, minSize=(max(24, int(min(w, h) * 0.06)),) * 2)
+    return sorted((int(r[2]) for r in f), reverse=True), min(h, w)
+
+
+def thumbs(path):
+    frames, _ = R.read_all(path)
+    if not frames:
+        return None
+    return np.stack([cv2.resize(cv2.cvtColor(frames[int(len(frames) * q)], cv2.COLOR_BGR2GRAY), (24, 24),
+                                interpolation=cv2.INTER_AREA).astype(np.float32) for q in (0.2, 0.5, 0.8)])
+
+
+_OCR = None
+
+
+def burned_in_text(frames):
+    """Readable text / watermark / caption in the GIF (checked on 3 frames). -> the text found, or ''."""
+    global _OCR
+    if _OCR is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _OCR = RapidOCR()
+    for q in (0.2, 0.5, 0.8):
+        f = frames[min(len(frames) - 1, int(len(frames) * q))]
+        k = 640 / max(f.shape[:2])
+        if k < 1:
+            f = cv2.resize(f, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        res, _ = _OCR(f, use_cls=False)
+        for box, txt, score in res or []:
+            if float(score) >= 0.7 and len(re.sub(r'[^A-Za-z0-9]', '', txt)) >= 3:
+                return txt
+    return ''
+
+
+def vet(path, kept=None):
+    """-> (ok, reason). Rules: moves (not a still), not choppy, clear face in most of the GIF, one dominant
+    person, close-up / medium close-up (not a wide shot), a usable window without internal cuts,
+    not a re-upload of a clip already kept for this order (kept: name -> thumbs)."""
+    c = R.Clip(path)
+    if not c.ok:
+        return False, c.why
+    seen = sum(1 for v in c.hits.values() if v) / len(c.hits)
+    if seen < 0.6:
+        return False, f'face visible in only {seen:.0%} of the GIF'
+    if c.window(max(3, int(c.fps * 0.5))) is None:
+        return False, 'no clean 0.5 s window (internal cuts everywhere)'
+    frames, _ = R.read_all(path)
+    idx = np.linspace(0, len(frames) - 1, min(16, len(frames))).astype(int)
+    sizes, multi = [], 0
+    for i in idx:
+        fs, m = _faces(frames[i])
+        if fs:
+            sizes.append(fs[0] / m)
+            if len(fs) > 1 and fs[1] > 0.5 * fs[0]:
+                multi += 1
+    if sizes and np.median(sizes) < 0.25:
+        return False, f'wide shot (face {np.median(sizes):.2f} of frame)'
+    if multi / len(idx) >= 0.6:
+        return False, 'two or more people in frame'
+    txt = burned_in_text(frames)
+    if txt:
+        return False, f'text on the GIF ("{txt[:20]}")'
+    t = thumbs(path)
+    for name, o in (kept or {}).items():
+        if float(np.mean(np.abs(o - t))) < 9:
+            return False, f'duplicate of {name}'
+    return True, 'ok'
+
+
+def _vet_one(path):
+    try:
+        ok, why = vet(path)
+        return path, ok, why, (thumbs(path) if ok else None)
+    except Exception as e:  # unreadable / broken file
+        return path, False, f'error {e}', None
+
+
+def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
+    """Search Pinterest for the request (queries in parallel), download matching GIFs into dest/, vet them,
+    delete the rejects. Returns the number of usable GIFs in dest/."""
+    name, spec = spec_for(request)
+    pat = re.compile('|'.join(spec['names']), re.I) if spec['names'] else None
+    os.makedirs(dest, exist_ok=True)
+    t0 = time.time()
+    pins, seen_url = [], set()
+    with cf.ThreadPoolExecutor(4) as ex:
+        futs = {ex.submit(search, q, scan, max(30, minutes * 60)): q for q in spec['queries']}
+        for fu in cf.as_completed(futs):
+            for url, text in fu.result():
+                if url not in seen_url:
+                    seen_url.add(url); pins.append((url, text))
+    match = [(u, t) for u, t in pins if (not pat or pat.search(t)) and not EXCLUDE.search(t)]
+    why = f'name "{request}" in pin text, no blocked words' if pat else 'no blocked words'
+    log(f'   Pinterest: {len(pins)} GIF pins found, {len(match)} pass the pin-text check ({why})')
+
+    def dl(item):
+        url, text = item
+        try:
+            data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=60).read()
+        except Exception:
+            return None
+        return url, text, data
+    files, hashes = [], set()
+    with cf.ThreadPoolExecutor(8) as ex:
+        for r in ex.map(dl, match[:max(count * 2, 30)]):
+            if not r:
+                continue
+            url, text, data = r
+            h = hashlib.md5(data).hexdigest()
+            if h in hashes:
+                continue
+            hashes.add(h)
+            path = os.path.join(dest, h + '.gif')
+            open(path, 'wb').write(data)
+            open(path + '.txt', 'w').write(text)
+            files.append(path)
+    kept, rejected = {}, {}
+    with cf.ProcessPoolExecutor(max(1, (os.cpu_count() or 2))) as ex:
+        results = list(ex.map(_vet_one, files))
+    for path, ok, why, th in results:
+        if ok:
+            dup = next((n for n, o in kept.items() if float(np.mean(np.abs(o - th))) < 9), None)
+            if dup:
+                ok, why = False, 'duplicate'
+        if ok and len(kept) < count:
+            kept[os.path.basename(path)] = th
+        else:
+            rejected[os.path.basename(path)] = why if not ok else 'over count'
+            os.remove(path)
+            if os.path.exists(path + '.txt'):
+                os.remove(path + '.txt')
+    reasons = {}
+    for w in rejected.values():
+        w = re.sub(r'\(.*?\)|\d+%|of .*', '', w).strip()
+        reasons[w] = reasons.get(w, 0) + 1
+    log(f'   vetted: {len(kept)} usable, {len(rejected)} rejected '
+        + ('(' + ', '.join(f'{v} {k}' for k, v in sorted(reasons.items(), key=lambda x: -x[1])) + ')' if reasons else '')
+        + f'  [{time.time() - t0:.0f}s]')
+    return len(kept)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--request', '--category', dest='request', required=True,
+                    help='what the customer typed: any person, style or category | chad | stacy')
+    ap.add_argument('--dest', required=True, help='folder for this order\'s clips')
+    ap.add_argument('--count', type=int, default=40, help='usable GIFs wanted')
+    ap.add_argument('--scan', type=int, default=250, help='pins scanned per query')
+    ap.add_argument('--minutes', type=float, default=4, help='search time budget')
+    a = ap.parse_args()
+    if a.request.strip().lower() == 'looksism':
+        raise SystemExit('looksism = pretty boy + chad + stacy together: gather each of those')
+    n = gather(a.request, a.dest, a.count, a.scan, a.minutes, log=lambda m: print(m, flush=True))
+    print(f'{n} usable GIFs in {a.dest}')
+
+
+if __name__ == '__main__':
+    main()

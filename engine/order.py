@@ -1,0 +1,91 @@
+"""
+Understand a customer's order. Anything the system can't act on is turned into a question for the
+customer ("Can you give an example for me?") instead of a guess.
+
+  read_notes("make it 10 seconds, faster cuts") -> {'seconds': 10.0, 'type': 'rapid', 'transition': None, 'question': None}
+"""
+import re
+
+EXAMPLES = '“make it 10 seconds”, “faster cuts”, “slower cuts”, “no overlay cards”, “no blur”'
+FILLER = re.compile(r"\b(please|pls|plz|thanks|thank you|thx|can you|could you|i want|i'd like|id like|i would like|"
+                    r"make|it|the|a|an|edit|video|to|be|is|of|my|me|for|with|just|so|and|also|but|keep|use|have|"
+                    r"should|would|really|very|bit|little|more|less|lot|lots|some|kinda|kind|abit|ok|okay|hey|hi|"
+                    r"cuts?|clips?|cards?|overlays?|transitions?|pace|pacing|speed|on|in|at|all|only|no|without)\b", re.I)
+
+
+def parse_length(n):
+    m = re.search(r'\b(\d{1,2}):(\d{2})\b', n)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2)), m.group(0)
+    m = re.search(r'(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b', n)
+    if m:
+        return float(m.group(1)), m.group(0)
+    m = re.search(r'(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b', n)
+    if m:
+        return float(m.group(1)) * 60, m.group(0)
+    m = re.search(r'(?:length|long|duration)\D{0,12}(\d+(?:\.\d+)?)', n)
+    if m:
+        return float(m.group(1)), m.group(0)
+    return None, None
+
+
+INTENTS = [
+    ('type', 'rapid', r'\b(fast(er)?|quick(er)?|rapid|more cuts|more clips|speed (it )?up|hype|intense)\b'),
+    ('type', 'slow-burn', r'\b(slow(er)?|calm(er)?|fewer cuts|less cuts|chill|relaxed)\b'),
+    ('type', 'montage', r'\b(no (overlay|overlays|cards?|stack)|without (the )?(overlay|overlays|cards?)|full ?screen( clips)? only)\b'),
+    ('transition', 'none', r'\b(no blur|without blur|hard cuts?|no transitions?|clean cuts?)\b'),
+    ('length_word', 'full', r'\b(full song|whole song|entire song|full length)\b'),
+]
+
+
+LABEL = {'rapid': 'faster cuts', 'slow-burn': 'slower cuts', 'montage': 'no overlay cards', 'none': 'no blur'}
+
+
+def read_notes(notes):
+    out = {'seconds': None, 'type': None, 'transition': None, 'question': None}
+    if not notes or not notes.strip():
+        return out
+    n = notes.strip().lower()
+    unknown = []
+    for clause in re.split(r'[,.;!?\n]+|\band\b|\bbut\b', n):
+        c = clause.strip()
+        if not c:
+            continue
+        understood = False
+        sec, hit = parse_length(c)
+        if sec is not None:
+            out['seconds'] = sec; understood = True
+            c = c.replace(hit, ' ')
+        for key, val, pat in INTENTS:
+            m = re.search(pat, c)
+            if m:
+                if key != 'length_word':
+                    if out[key] and out[key] != val:
+                        out['question'] = (f'Your notes ask for both {LABEL[out[key]]} and {LABEL[val]}. Which one do you want? '
+                                           f'Can you give an example for me, like {EXAMPLES}?')
+                        return out
+                    out[key] = val
+                understood = True
+                c = c.replace(m.group(0), ' ')
+        if FILLER.sub(' ', re.sub(r"[^a-z0-9' ]", ' ', c)).strip():
+            unknown.append(clause.strip())
+    if out['seconds'] is not None and not (1 <= out['seconds'] <= 600):
+        out['question'] = f'How long should the video be? {out["seconds"]:g} seconds isn’t possible. Can you give an example for me, like “make it 10 seconds”?'
+    elif unknown:
+        out['question'] = (f'I didn’t understand “{unknown[0]}” in your notes. Can you give an example for me? '
+                           f'I can do things like {EXAMPLES}.')
+    return out
+
+
+STYLE_RE = re.compile(r"^[A-Za-z0-9 .'&-]{2,60}$")
+
+
+def check_style(style):
+    s = (style or '').strip()
+    if not s:
+        return 'What should the edit be about? Can you give an example for me of who or what you want, like a person’s full name?'
+    if not STYLE_RE.match(s):
+        return 'Can you type the edit style with letters and numbers only? Can you give an example for me?'
+    if len(re.sub(r'[^a-z]', '', s.lower())) < 2:
+        return 'I’m not sure who that is. Can you give an example for me of who or what you want, like a person’s full name?'
+    return None

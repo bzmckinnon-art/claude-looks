@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: claude-looks
+    runtime: docker
+    plan: free
+    healthCheckPath: /

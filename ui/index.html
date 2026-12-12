@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Looks Edit — beat-synced TikTok edits</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e11d2e'/%3E%3Cpath d='M12 9l11 7-11 7z' fill='white'/%3E%3C/svg%3E">
+<style>
+  @font-face { font-family: "TikTok Sans"; src: url("/fonts/TikTokSans-600.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+  :root {
+    --red: #e11d2e; --red-dark: #b91524; --red-soft: #fdecee; --red-line: #f6c4ca;
+    --ink: #121216; --ink-2: #4a4a55; --ink-3: #8a8a96;
+    --line: #e8e8ee; --bg: #ffffff; --bg-2: #f7f7f9;
+    --shadow: 0 1px 2px rgba(18,18,22,.04), 0 8px 28px rgba(18,18,22,.06);
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  button, input, select, textarea { font: inherit; }
+
+  header { position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.9); backdrop-filter: saturate(180%) blur(12px); -webkit-backdrop-filter: saturate(180%) blur(12px); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 1120px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.02em; font-size: 17px; text-decoration: none; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--red); display: grid; place-items: center; }
+  .logo svg { width: 12px; height: 12px; margin-left: 2px; }
+  .pill { font-size: 12.5px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; background: #fff; white-space: nowrap; }
+  .pill i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #18a957; margin-right: 6px; vertical-align: 1px; }
+
+  .hero { max-width: 1120px; margin: 0 auto; padding: 48px 24px 8px; }
+  .eyebrow { display: inline-block; color: var(--red); background: var(--red-soft); border: 1px solid var(--red-line); font-weight: 700; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; padding: 5px 10px; border-radius: 999px; }
+  h1 { font-size: clamp(30px, 4.4vw, 46px); line-height: 1.08; letter-spacing: -.035em; margin: 16px 0 12px; font-weight: 800; max-width: 760px; }
+  h1 em { font-style: normal; color: var(--red); }
+  .lead { color: var(--ink-2); font-size: 17px; max-width: 640px; margin: 0; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 22px 0 0; padding: 0; list-style: none; color: var(--ink-2); font-size: 14px; }
+  .facts li::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--red); margin-right: 8px; vertical-align: 2px; }
+
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 24px 72px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 36px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } aside { position: static !important; max-width: 380px; width: 100%; margin: 0 auto; } }
+
+  form { background: #fff; border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); padding: 8px 28px 28px; }
+  .step { padding: 22px 0; border-bottom: 1px solid var(--line); }
+  .step-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+  .num { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--red-soft); color: var(--red); font-weight: 800; font-size: 12.5px; display: grid; place-items: center; transform: translateY(-1px); }
+  .title { font-weight: 700; font-size: 16px; letter-spacing: -.01em; }
+  .opt { color: var(--ink-3); font-weight: 500; font-size: 13px; margin-left: 6px; }
+  .req { color: var(--red); margin-left: 2px; }
+  .hint { color: var(--ink-3); font-size: 13.5px; margin: 0 0 12px 36px; }
+  .body { margin-left: 36px; }
+  @media (max-width: 520px) { form { padding: 4px 18px 20px; } .hint, .body { margin-left: 0; } .hero { padding-top: 32px; } }
+
+  input[type=text], textarea, select { width: 100%; background: #fff; color: var(--ink); border: 1px solid #dcdce4; border-radius: 11px; padding: 12px 14px; transition: border-color .15s, box-shadow .15s; }
+  textarea { resize: vertical; min-height: 84px; line-height: 1.45; }
+  input::placeholder, textarea::placeholder { color: #a9a9b4; }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 4px rgba(225,29,46,.12); }
+  input:disabled, textarea:disabled, select:disabled { background: var(--bg-2); color: var(--ink-2); }
+  .invalid { border-color: var(--red) !important; }
+  .field-err { color: var(--red); font-size: 13px; margin: 8px 0 0; display: none; }
+  .field-err.show { display: block; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chip { border: 1px solid var(--line); background: var(--bg-2); color: var(--ink-2); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; font-weight: 600; transition: all .15s; }
+  .chip:hover:not(:disabled) { border-color: var(--red-line); background: var(--red-soft); color: var(--red-dark); }
+  .chip:disabled { cursor: default; opacity: .6; }
+
+  .drop { position: relative; display: flex; align-items: center; gap: 14px; border: 1.5px dashed #d3d3dc; border-radius: 14px; padding: 18px; cursor: pointer; background: var(--bg-2); transition: all .15s; }
+  .drop:hover, .drop.over { border-color: var(--red); background: var(--red-soft); }
+  .drop.has { border-style: solid; border-color: var(--red-line); background: #fff; }
+  .drop:focus-within { box-shadow: 0 0 0 4px rgba(225,29,46,.12); border-color: var(--red); }
+  .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .drop-icon { flex: none; width: 44px; height: 44px; border-radius: 12px; background: #fff; border: 1px solid var(--line); display: grid; place-items: center; color: var(--red); }
+  .drop.has .drop-icon { background: var(--red); color: #fff; border-color: var(--red); }
+  .drop-text { min-width: 0; }
+  .drop-text b { display: block; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drop-text span { color: var(--ink-3); font-size: 13px; }
+  .drop-change { margin-left: auto; color: var(--red); font-weight: 700; font-size: 13px; display: none; }
+  .drop.has .drop-change { display: block; }
+
+  .text-row { display: grid; grid-template-columns: 1fr 168px; gap: 12px; align-items: start; }
+  @media (max-width: 560px) { .text-row { grid-template-columns: 1fr; } }
+  .style-card { border: 1.5px solid var(--red); border-radius: 12px; padding: 10px 12px; background: var(--red-soft); }
+  .style-card small { display: block; color: var(--ink-3); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+  .style-card select { border: 0; background: transparent; padding: 2px 0 0; font-weight: 700; box-shadow: none !important; cursor: pointer; }
+  .style-sample { margin-top: 8px; border-radius: 8px; background: linear-gradient(135deg, #cdb9a6, #6f5d52); height: 46px; display: grid; place-items: center; font-family: "TikTok Sans", sans-serif; font-weight: 600; color: #fff; font-size: 15px; letter-spacing: -.02em; -webkit-text-stroke: 2px #000; paint-order: stroke fill; }
+  .count { text-align: right; color: var(--ink-3); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+  .submit { padding-top: 22px; }
+  button.primary { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 15px 18px; border: 0; border-radius: 12px; background: var(--red); color: #fff; font-weight: 800; font-size: 16px; letter-spacing: -.01em; cursor: pointer; box-shadow: 0 6px 18px rgba(225,29,46,.25); transition: background .15s, transform .05s, box-shadow .15s; }
+  button.primary:hover { background: var(--red-dark); }
+  button.primary:active { transform: translateY(1px); }
+  button.primary:disabled { background: #ef8f99; box-shadow: none; cursor: not-allowed; }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.45); border-top-color: #fff; animation: spin .8s linear infinite; display: none; }
+  button.busy .spinner { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .form-err { display: none; margin-top: 14px; padding: 12px 14px; border-radius: 11px; background: var(--red-soft); border: 1px solid var(--red-line); color: var(--red-dark); font-size: 14px; }
+  .form-err.show { display: block; }
+  .ask { display: none; margin-top: 12px; padding: 14px 16px; border-radius: 12px; background: #fff; border: 1.5px solid var(--red); box-shadow: 0 6px 18px rgba(225,29,46,.10); font-size: 14px; color: var(--ink); }
+  .ask.show { display: flex; gap: 12px; align-items: flex-start; }
+  .ask-icon { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--red); color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 14px; }
+  .ask b { display: block; margin-bottom: 2px; }
+  .fine { color: var(--ink-3); font-size: 12.5px; text-align: center; margin: 12px 0 0; }
+
+  aside { position: sticky; top: 84px; }
+  .preview-label { display: flex; justify-content: space-between; align-items: center; margin: 0 4px 12px; font-size: 13px; color: var(--ink-3); font-weight: 600; }
+  .preview-label b { color: var(--ink); }
+  .phone { aspect-ratio: 9/16; background: #0c0c0f; border-radius: 30px; padding: 10px; box-shadow: 0 24px 60px rgba(18,18,22,.18), 0 0 0 1px rgba(0,0,0,.06); }
+  .screen { position: relative; width: 100%; height: 100%; border-radius: 22px; overflow: hidden; background: #000; container-type: inline-size; }
+  .screen video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  .square { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); aspect-ratio: 1; background: linear-gradient(160deg, #2b2b33, #141418); }
+  .ph { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #75757f; font-size: 13px; text-align: center; padding: 0 30px 60px; }
+  .ph svg { margin-bottom: 10px; opacity: .75; }
+  /* caption sized like the render: 58px on a 1080px square, last baseline at 86.6% */
+  .cap { position: absolute; left: 6%; right: 6%; bottom: calc(100% - 86.6%); transform: translateY(0.24em); text-align: center; font-family: "TikTok Sans", sans-serif; font-weight: 600; color: #fff; font-size: 5.37cqw; line-height: 1.207; letter-spacing: -.034em; -webkit-text-stroke: .56cqw #000; paint-order: stroke fill; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  .progress { margin-top: 18px; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px; box-shadow: var(--shadow); display: none; }
+  .progress.show { display: block; }
+  .ptitle { display: flex; justify-content: space-between; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+  .ptitle span { color: var(--red); font-variant-numeric: tabular-nums; }
+  .track { height: 6px; border-radius: 99px; background: var(--bg-2); overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--red); border-radius: 99px; transition: width .6s ease; }
+  .stages { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+  .stages li { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--ink-3); }
+  .stages .dot { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #d6d6de; flex: none; display: grid; place-items: center; }
+  .stages li.active { color: var(--ink); font-weight: 600; }
+  .stages li.active .dot { border-color: var(--red); border-top-color: transparent; animation: spin .9s linear infinite; }
+  .stages li.done { color: var(--ink-2); }
+  .stages li.done .dot { background: var(--red); border-color: var(--red); }
+  .stages li.done .dot::after { content: ""; width: 7px; height: 4px; border: 2px solid #fff; border-top: 0; border-right: 0; transform: rotate(-45deg) translate(1px, -1px); }
+  .detail { margin-top: 12px; font-size: 12.5px; color: var(--ink-3); min-height: 1.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .result { display: none; margin-top: 16px; gap: 10px; }
+  .result.show { display: grid; grid-template-columns: 1fr 1fr; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; border-radius: 11px; font-weight: 700; font-size: 14px; text-decoration: none; cursor: pointer; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+  .btn:hover { border-color: #cfcfd8; }
+  .btn.red { background: var(--red); border-color: var(--red); color: #fff; }
+  .btn.red:hover { background: var(--red-dark); }
+
+  footer { border-top: 1px solid var(--line); color: var(--ink-3); font-size: 13px; }
+  footer .bar { padding: 22px 24px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="brand" href="/"><span class="logo"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 0l11 6-11 6z" fill="#fff"/></svg></span>Looks Edit</a>
+    <span class="pill"><i></i>Editor online</span>
+  </div>
+</header>
+
+<section class="hero">
+  <span class="eyebrow">Looksmax edits</span>
+  <h1>Your edit, cut <em>exactly on the beat</em>.</h1>
+  <p class="lead">Type who the edit is about and import your song. We gather fresh Pinterest clips for your request, cut every one to the beat and add your text on screen.</p>
+  <ul class="facts"><li>9:16, ready for TikTok</li><li>Every cut on the beat</li><li>Fresh clips for every order</li><li>Same length as your song</li></ul>
+</section>
+
+<main>
+  <form id="f" novalidate>
+    <div class="step">
+      <div class="step-head"><span class="num">1</span><label class="title" for="style">Edit style<span class="req" aria-hidden="true">*</span></label></div>
+      <p class="hint">Type whoever or whatever you want the edit to be about. We search Pinterest for exactly what you type and build your edit from the GIFs we find. For a person, a GIF is only used if its pin names them.</p>
+      <div class="body">
+        <input type="text" id="style" maxlength="60" placeholder="Type anyone or any style" autocomplete="off" spellcheck="false" required>
+        <p class="field-err" id="style-err" role="alert"></p>
+        <div class="ask" id="style-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="num">2</span><span class="title">Song<span class="req" aria-hidden="true">*</span></span></div>
+      <p class="hint">Import the sound for your edit. The video is as long as the song and fades out over the last 2 seconds.</p>
+      <div class="body">
+        <label class="drop" id="drop" for="song">
+          <input type="file" id="song" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.mov,.webm,audio/*">
+          <span class="drop-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+          <span class="drop-text"><b id="songname">Import a song</b><span id="songmeta">Click to browse or drop a file · MP3, WAV, M4A, MP4 · max 60 MB</span></span>
+          <span class="drop-change">Change</span>
+        </label>
+        <p class="field-err" id="song-err" role="alert"></p>
+        <div class="ask" id="song-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="num">3</span><label class="title" for="text">Text on screen<span class="opt">optional</span></label></div>
+      <p class="hint">Shown on your edit exactly as you type it. Press Enter for a new line. Leave it empty for no text.</p>
+      <div class="body">
+        <div class="text-row">
+          <div>
+            <textarea id="text" maxlength="200" placeholder="Type your on-screen text"></textarea>
+            <div class="count"><span id="tcount">0</span>/200</div>
+          </div>
+          <div class="style-card">
+            <small>Text style</small>
+            <select id="textstyle" aria-label="Text style"><option value="normal" selected>Normal</option></select>
+            <div class="style-sample" aria-hidden="true">Normal text</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="step" style="border-bottom:0">
+      <div class="step-head"><span class="num">4</span><label class="title" for="notes">Additional notes<span class="opt">optional</span></label></div>
+      <p class="hint">Anything extra, like “make it 10 seconds”, “faster cuts”, “slower cuts”, “no overlay cards” or “no blur”. Without a length, the edit is as long as your song.</p>
+      <div class="body"><textarea id="notes" maxlength="300" placeholder="e.g. make it 10 seconds"></textarea>
+        <div class="ask" id="notes-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div></div>
+    </div>
+
+    <div class="submit">
+      <button class="primary" id="go" type="submit"><span class="spinner" aria-hidden="true"></span><span id="golabel">Make my edit</span></button>
+      <div class="form-err" id="err" role="alert"></div>
+      <p class="fine">An edit usually takes 2–4 minutes. Keep this page open.</p>
+    </div>
+  </form>
+
+  <aside>
+    <div class="preview-label"><span><b>Preview</b> · 9:16</span><span id="plabel">Live text preview</span></div>
+    <div class="phone"><div class="screen" id="screen"></div></div>
+
+    <div class="progress" id="progress" aria-live="polite">
+      <div class="ptitle"><b id="ptitle">Making your edit</b><span id="pct">0%</span></div>
+      <div class="track"><div class="fill" id="fill"></div></div>
+      <ul class="stages" id="stages">
+        <li><span class="dot"></span>Uploading your song</li>
+        <li><span class="dot"></span>Finding every beat</li>
+        <li><span class="dot"></span>Gathering Pinterest clips</li>
+        <li><span class="dot"></span>Cutting the edit</li>
+      </ul>
+      <div class="detail" id="detail"></div>
+    </div>
+
+    <div class="result" id="result">
+      <a class="btn red" id="dl" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>Download</a>
+      <button class="btn" id="again" type="button">New edit</button>
+    </div>
+  </aside>
+</main>
+
+<footer><div class="bar"><span>© Looks Edit</span><span>Clips from Pinterest · 1080×1920 MP4</span></div></footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const MAX = 60 * 1024 * 1024;
+const OK_EXT = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'mp4', 'mov', 'webm'];
+const STYLE_RE = /^[A-Za-z0-9 .'&-]{2,60}$/;
+let file = null, busy = false, timer = null;
+
+// ---------- preview screen
+function placeholderScreen(msg) {
+  $('screen').innerHTML = '<div class="square"><div class="ph"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M10 8.5l5 3.5-5 3.5z" fill="currentColor"/></svg><span></span></div><div class="cap" id="cap"></div></div>';
+  $('screen').querySelector('.ph span').textContent = msg;
+  syncText();
+}
+function syncText() {
+  const c = $('cap');
+  if (c) c.textContent = $('text').value.replace(/\s+$/, '').replace(/^\s+/, '');
+  $('tcount').textContent = $('text').value.length;
+}
+$('text').addEventListener('input', syncText);
+
+// ---------- edit style
+$('style').addEventListener('input', () => clearErr('style'));
+function setErr(k, msg) { $(k + '-err').textContent = msg; $(k + '-err').classList.add('show'); (k === 'song' ? $('drop') : $(k)).classList.add('invalid'); }
+function clearErr(k) { $(k + '-err').classList.remove('show'); (k === 'song' ? $('drop') : $(k)).classList.remove('invalid'); }
+
+// ---------- song
+const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
+const fmt = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+function resetDrop() { $('drop').classList.remove('has'); $('songname').textContent = 'Import a song'; $('songmeta').textContent = 'Click to browse or drop a file · MP3, WAV, M4A, MP4 · max 60 MB'; $('song').value = ''; }
+function setFile(f) {
+  clearErr('song');
+  if (!f) return;
+  const ext = (f.name.includes('.') ? f.name.split('.').pop() : '').toLowerCase();
+  const reject = (msg) => { file = null; resetDrop(); setErr('song', msg); };
+  if (!OK_EXT.includes(ext)) return reject('That file type isn’t supported. Use MP3, WAV, M4A, AAC, OGG, FLAC, MP4, MOV or WEBM.');
+  if (f.size > MAX) return reject('That file is over 60 MB. Please use a shorter or compressed file.');
+  if (f.size === 0) return reject('That file is empty.');
+  file = f;
+  $('songname').textContent = f.name;
+  $('songmeta').textContent = mb(f.size);
+  $('drop').classList.add('has');
+  const url = URL.createObjectURL(f), a = document.createElement('audio');
+  a.preload = 'metadata';
+  a.onloadedmetadata = () => { if (file === f && isFinite(a.duration) && a.duration > 0) $('songmeta').textContent = mb(f.size) + ' · ' + fmt(a.duration) + ' long'; URL.revokeObjectURL(url); };
+  a.onerror = () => URL.revokeObjectURL(url);
+  a.src = url;
+}
+$('song').addEventListener('change', (e) => setFile(e.target.files[0]));
+['dragenter', 'dragover'].forEach(ev => $('drop').addEventListener(ev, (e) => { e.preventDefault(); if (!busy) $('drop').classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => $('drop').addEventListener(ev, (e) => { e.preventDefault(); $('drop').classList.remove('over'); if (ev === 'drop' && !busy && e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); }));
+['dragover', 'drop'].forEach(ev => window.addEventListener(ev, (e) => e.preventDefault()));
+
+// ---------- progress
+function stage(i, pct, detail) {
+  document.querySelectorAll('#stages li').forEach((li, j) => { li.classList.toggle('done', j < i); li.classList.toggle('active', j === i); });
+  $('fill').style.width = pct + '%'; $('pct').textContent = Math.round(pct) + '%';
+  if (detail !== undefined) $('detail').textContent = detail;
+}
+function setBusy(b) {
+  busy = b; $('go').disabled = b; $('go').classList.toggle('busy', b);
+  $('golabel').textContent = b ? 'Making your edit…' : 'Make my edit';
+  document.querySelectorAll('#f input, #f textarea, #f select').forEach(el => el.disabled = b);
+  $('drop').style.pointerEvents = b ? 'none' : '';
+}
+function ask(field, msg) {
+  const box = $((field === 'style' ? 'style' : field === 'song' ? 'song' : 'notes') + '-ask') || $('notes-ask');
+  box.querySelector('span:last-child').textContent = msg; box.classList.add('show');
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const input = field === 'style' ? $('style') : field === 'song' ? null : $('notes');
+  if (input) setTimeout(() => input.focus({ preventScroll: true }), 350);
+}
+function clearAsks() { document.querySelectorAll('.ask').forEach(a => a.classList.remove('show')); }
+['style', 'notes'].forEach(k => $(k).addEventListener('input', () => $(k + '-ask').classList.remove('show')));
+function showErr(msg) { $('err').textContent = msg; $('err').classList.add('show'); }
+
+$('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (busy) return;
+  $('err').classList.remove('show'); clearAsks();
+  const style = $('style').value.trim().replace(/\s+/g, ' ');
+  $('style').value = style;
+  let first = null;
+  if (!style) { setErr('style', 'Type who or what your edit is about.'); first = $('style'); }
+  else if (!STYLE_RE.test(style)) { setErr('style', 'Use letters, numbers and spaces only (2–60 characters).'); first = $('style'); }
+  if (!file) { setErr('song', 'Import a song for your edit.'); first = first || $('drop'); }
+  if (first) { first.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+
+  setBusy(true);
+  $('result').classList.remove('show'); $('progress').classList.add('show');
+  $('ptitle').textContent = 'Making your edit';
+  placeholderScreen('Making your edit…'); $('plabel').textContent = 'Live text preview';
+  stage(0, 3, 'Uploading ' + file.name + '…');
+  if (window.innerWidth <= 900) $('progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const order = { style, filename: file.name, text: $('text').value.replace(/\s+$/, ''), text_style: $('textstyle').value, notes: $('notes').value.trim() };
+  try {
+    const r = await fetch('/api/order', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Order': encodeURIComponent(JSON.stringify(order)) }, body: file });
+    let j = {}; try { j = await r.json(); } catch (_) {}
+    if (j.question) return askBack(j.field, j.question);
+    if (!r.ok) { if (j.field === 'song') { setBusy(false); hideProgress(); return setErr('song', j.error); } throw new Error(j.error || 'Something went wrong. Please try again.'); }
+    stage(1, 8, 'Analysing the beat…');
+    poll(j.id, 0);
+  } catch (err) { fail(err.message === 'Failed to fetch' ? 'Can’t reach the editor. Check your connection and try again.' : err.message); }
+});
+
+function fail(msg) {
+  setBusy(false); showErr(msg);
+  $('ptitle').textContent = 'Edit failed'; $('pct').textContent = '';
+  document.querySelectorAll('#stages li.active').forEach(li => li.classList.remove('active'));
+  placeholderScreen('No edit yet');
+}
+
+async function poll(id, misses) {
+  let j;
+  try { const r = await fetch('/api/job/' + id, { cache: 'no-store' }); j = await r.json(); if (!r.ok) throw new Error(j.error); }
+  catch (e) { if (misses > 20) return fail('Lost connection to the editor. Please try again.'); timer = setTimeout(() => poll(id, misses + 1), 2500); return; }
+  const txt = (j.log || []).join('\n');
+  if (j.status === 'done') {
+    stage(4, 100, '');
+    $('ptitle').textContent = 'Your edit is ready'; $('pct').textContent = '100%';
+    $('screen').innerHTML = '<video controls autoplay playsinline loop></video>';
+    $('screen').querySelector('video').src = j.video + '?t=' + Date.now();
+    $('plabel').textContent = 'Your edit';
+    $('dl').href = j.video + '?download=1';
+    $('result').classList.add('show'); setBusy(false);
+    if (window.innerWidth <= 900) $('screen').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  if (j.status === 'question') return askBack(/song/i.test(j.question) ? 'song' : /GIFs for|who you mean/.test(j.question) ? 'style' : 'notes', j.question);
+  if (j.status === 'failed') return fail(j.error || 'Something went wrong while making your edit. Please try again.');
+  if (/== 3\/3/.test(txt)) {
+    const m = /rendering (\d+)%/.exec(j.progress || ''); const p = m ? +m[1] : 0;
+    stage(3, 62 + p * 0.36, 'Cutting clips to the beat' + (p ? ' · ' + p + '%' : '…'));
+  } else if (/== 2\/3/.test(txt)) {
+    const usable = /vetted: (\d+) usable/.exec(txt), found = /Pinterest: (\d+) GIF pins found, (\d+) pass/.exec(txt);
+    stage(2, usable ? 58 : found ? 40 : 22, usable ? usable[1] + ' clips ready' : found ? 'Checking ' + found[2] + ' clips…' : 'Searching Pinterest for “' + j.style + '”…');
+  } else if (/== 1\/3/.test(txt)) stage(1, 12, 'Analysing the beat…');
+  else stage(1, 8, 'Waiting for the editor…');
+  timer = setTimeout(() => poll(id, 0), 1500);
+}
+function hideProgress() { $('progress').classList.remove('show'); placeholderScreen('Your edit appears here'); }
+function askBack(field, q) { setBusy(false); hideProgress(); ask(field, q); }
+$('again').addEventListener('click', () => {
+  $('result').classList.remove('show'); $('progress').classList.remove('show');
+  placeholderScreen('Your edit appears here'); $('plabel').textContent = 'Live text preview';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+placeholderScreen('Your edit appears here');
+</script>
+</body>
+</html>

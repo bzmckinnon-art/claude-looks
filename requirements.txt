@@ -1,0 +1,6 @@
+gallery-dl
+opencv-python-headless<5
+numpy
+pillow
+fonttools
+rapidocr-onnxruntime
