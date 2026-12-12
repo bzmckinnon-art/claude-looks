@@ -44,28 +44,44 @@ TEXT_STYLES = {
 
 
 # ------------------------------------------------------------------ clip analysis
+# Memory guard: a decoded GIF is held as raw frames, so big or long GIFs are scaled down to MAX_SIDE and cut off
+# at FRAME_BUDGET bytes. Clip analysis and rendering both read through here, so they always see the same frames.
+MAX_SIDE = int(os.environ.get('MAX_SIDE', 720))
+FRAME_BUDGET = int(os.environ.get('FRAME_BUDGET_MB', 64)) << 20
+# Encoder: 1 thread + short lookahead keep x264 near 200 MB at 1080x1920 (defaults use 440 MB).
+ENC_THREADS = os.environ.get('ENC_THREADS', '1')
+ENC_PRESET = os.environ.get('ENC_PRESET', 'veryfast')
+
+
 def read_all(path):
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 10
     if fps <= 0 or fps > 120:
         fps = 10
-    frames = []
-    while True:
+    frames, used = [], 0
+    while used < FRAME_BUDGET:
         ok, f = cap.read()
         if not ok:
             break
+        k = MAX_SIDE / max(f.shape[:2])
+        if k < 1:
+            f = cv2.resize(f, (max(2, int(f.shape[1] * k)), max(2, int(f.shape[0] * k))), interpolation=cv2.INTER_AREA)
         frames.append(f)
+        used += f.nbytes
     cap.release()
     return frames, fps
 
 
+DETECT_SIDE = 360   # faces are found on a small copy (used faces fill >= 25% of the frame, so this is plenty)
+
+
 def detect_face(img):
-    k = min(1.0, 480 / max(img.shape[:2]))
+    k = min(1.0, DETECT_SIDE / max(img.shape[:2]))
     if k < 1:
         img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
     g = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
     h, w = g.shape
-    minsz = max(24, int(min(w, h) * 0.08))
+    minsz = max(24, int(min(w, h) * 0.14))   # usable clips are close-ups (face >= 25% of the frame)
     for det in DETECTORS:
         for src, flip in ((g, False), (cv2.flip(g, 1), True)):
             faces = det.detectMultiScale(src, 1.1, 5, minSize=(minsz, minsz))
@@ -81,8 +97,34 @@ def detect_face(img):
 
 class Clip:
     """Analysis of one GIF: motion, internal cuts, face track. Frames are not kept."""
+    FIELDS = ('ok', 'why', 'fps', 'n', 'h', 'w', 'hits', 'cut_after', 'seam_ok')
+
     def __init__(self, path):
         self.path, self.ok, self.why = path, False, ''
+        cache = path + '.clip.json'
+        try:   # analysed once while gathering; the render reuses it instead of decoding + detecting again
+            d = json.load(open(cache))
+            if d.get('size') == os.path.getsize(path) and d.get('max_side') == MAX_SIDE:
+                for k in self.FIELDS:
+                    setattr(self, k, d.get(k))
+                self.hits = {int(i): (tuple(v) if v else None) for i, v in (self.hits or {}).items()}
+                self.cut_after = set(self.cut_after or [])
+                return
+        except (OSError, ValueError, TypeError):
+            pass
+        self._analyse()
+        try:
+            d = {k: getattr(self, k, None) for k in self.FIELDS}
+            d['hits'] = {str(i): (list(map(float, v)) if v else None) for i, v in (d['hits'] or {}).items()}
+            d['cut_after'] = sorted(d['cut_after'] or [])
+            d.update(size=os.path.getsize(path), max_side=MAX_SIDE)
+            json.dump(d, open(cache, 'w'))
+        except (OSError, TypeError):
+            pass
+
+    def _analyse(self):
+        path = self.path
+        self.hits, self.cut_after, self.seam_ok, self.h, self.w = {}, set(), False, 0, 0
         frames, fps = read_all(path)
         self.fps, self.n = fps, len(frames)
         if self.n < 3:
@@ -97,8 +139,15 @@ class Clip:
         if fps < 8 and base > 15:
             self.why = f'choppy low-frame-rate GIF ({fps:.0f} fps)'; return
         self.cut_after = {i for i, d in enumerate(step) if d > 22 and d > 3.5 * base}
+        # also a new picture inside the GIF (runway flash, scene change): same test as the QA in verify_cuts
+        g = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (32, 32), interpolation=cv2.INTER_AREA)
+             .astype(np.float32).ravel() for f in frames]
+        for i in range(self.n - 1):
+            if g[i].std() > 3 and g[i + 1].std() > 3 and float(np.corrcoef(g[i], g[i + 1])[0, 1]) < 0.3:
+                self.cut_after.add(i)
         seam = float(np.mean(np.abs(small[-1] - small[0])))
-        self.seam_ok = not self.cut_after and not (seam > 22 and seam > 3.5 * base)
+        self.seam_ok = not self.cut_after and not (seam > 22 and seam > 3.5 * base) and not (
+            g[-1].std() > 3 and g[0].std() > 3 and float(np.corrcoef(g[-1], g[0])[0, 1]) < 0.3)
         self.h, self.w = frames[0].shape[:2]
         sample = sorted(set(np.linspace(0, self.n - 1, min(40, self.n)).astype(int).tolist()))
         self.hits = {i: detect_face(frames[i]) for i in sample}
@@ -120,7 +169,8 @@ class Clip:
             return None
 
         def faces(i0):
-            return [v for j, v in self.hits.items() if v and (looping or i0 <= j < i0 + need_f)]
+            f = [v for j, v in self.hits.items() if v and (looping or i0 <= j < i0 + need_f)]
+            return f
 
         def score(i0):
             f = faces(i0)
@@ -230,16 +280,24 @@ class Source:
     def __init__(self, u, fps, size, do_grade):
         frames, _ = read_all(u['path'])
         side, x, y = u['crop']
-        self.frames = frames
+        # keep only the source frames this use shows (cropped), not the whole GIF
+        self.n_src = len(frames)
+        need = {self._idx(u, k, fps) % self.n_src for k in range(u['n'] + 1)}
+        self.frames = {i: frames[i][y:y + side, x:x + side].copy() for i in need}
+        del frames
         self.u, self.fps, self.size, self.do_grade = u, fps, size, do_grade
         self.crop = (side, x, y)
 
+    @staticmethod
+    def _idx(u, k, fps):
+        return int(round(u['src_start'] + k / fps * u['src_fps']))
+
     def get(self, k):
-        u = self.u
-        idx = int(round(u['src_start'] + k / self.fps * u['src_fps']))
-        f = self.frames[idx % len(self.frames)]
-        side, x, y = self.crop
-        sq = cv2.resize(f[y:y + side, x:x + side], (self.size, self.size), interpolation=cv2.INTER_LANCZOS4)
+        i = self._idx(self.u, k, self.fps) % self.n_src
+        f = self.frames.get(i)
+        if f is None:   # outside the planned range (never expected): nearest kept frame
+            f = self.frames[min(self.frames, key=lambda j: abs(j - i))]
+        sq = cv2.resize(f, (self.size, self.size), interpolation=cv2.INTER_LANCZOS4)
         return grade(sq) if self.do_grade else sq
 
 
@@ -461,9 +519,10 @@ def main():
     dur = total / fps
     fade = max(0.08, float(plan['audio'].get('fade_out_s', 0.08)))
     enc = subprocess.Popen(
-        ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', str(fps), '-i', '-',
+        ['ffmpeg', '-v', 'error', '-y', '-thread_queue_size', '2', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', str(fps), '-i', '-',
          '-ss', str(plan['audio']['start_s']), '-t', f'{dur:.4f}', '-i', audio,
-         '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'medium', '-crf', a.crf, '-pix_fmt', 'yuv420p',
+         '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', ENC_PRESET, '-crf', a.crf, '-pix_fmt', 'yuv420p',
+         '-threads', ENC_THREADS, '-x264-params', 'rc-lookahead=5:sync-lookahead=0', '-filter_threads', '1',
          '-g', str(fps), '-c:a', 'aac', '-b:a', '192k',
          '-af', f"afade=t=out:st={max(0, dur - fade):.3f}:d={fade:.3f}", '-t', f'{dur:.4f}', '-movflags', '+faststart', a.out],
         stdin=subprocess.PIPE)

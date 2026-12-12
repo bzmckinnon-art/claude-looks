@@ -23,6 +23,7 @@ AUDIO_EXT = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.mov', '.
 MAX_UPLOAD = 60 * 1024 * 1024
 JOBS = {}
 LOCK = threading.Lock()   # one render at a time (CPU bound)
+PUBLIC = ('id', 'status', 'log', 'progress', 'error', 'question', 'video', 'style')
 
 
 def run_job(job):
@@ -45,6 +46,7 @@ def run_job(job):
         job['question'] = q
         if not ok and not q:
             job['error'] = 'Something went wrong while making your edit. Please try again.'
+        job['progress'] = ''
         try:
             os.remove(job['song'])   # the upload is not kept
         except OSError:
@@ -66,6 +68,41 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_video(self, path, jid):
+        """Streams the file (no full read into memory) and answers Range requests, which phone browsers need to play it."""
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        r = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
+        if r and (r.group(1) or r.group(2)):
+            if r.group(1):
+                start = int(r.group(1)); end = min(int(r.group(2) or end), end)
+            else:
+                start = max(0, size - int(r.group(2)))
+            if start > end:
+                self.send_response(416); self.send_header('Content-Range', f'bytes */{size}'); self.end_headers(); return
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        else:
+            self.send_response(200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(end - start + 1))
+        if 'download' in self.path:
+            self.send_header('Content-Disposition', f'attachment; filename="edit_{jid}.mp4"')
+        self.end_headers()
+        with open(path, 'rb') as f:
+            f.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(1 << 16, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def do_GET(self):
         path = self.path.split('?')[0]
         if path in ('/', '/index.html'):
@@ -75,21 +112,14 @@ class H(BaseHTTPRequestHandler):
             j = JOBS.get(m.group(1))
             if not j:
                 return self.send(404, {'error': 'no such order'})
-            return self.send(200, {k: j.get(k, '') for k in ('id', 'status', 'log', 'progress', 'error', 'question', 'video', 'style')})
+            return self.send(200, {k: j.get(k, '') for k in PUBLIC})
         m = re.fullmatch(r'/fonts/([A-Za-z0-9-]+\.ttf)', path)
         if m and os.path.exists(os.path.join(ROOT, 'fonts', m.group(1))):
             return self.send(200, open(os.path.join(ROOT, 'fonts', m.group(1)), 'rb').read(), 'font/ttf')
         m = re.fullmatch(r'/video/([a-f0-9]{12})\.mp4', path)
-        if m and m.group(1) in JOBS and JOBS[m.group(1)]['status'] == 'done':
-            data = open(JOBS[m.group(1)]['out'], 'rb').read()
-            self.send_response(200)
-            self.send_header('Content-Type', 'video/mp4')
-            self.send_header('Content-Length', str(len(data)))
-            if 'download' in self.path:
-                self.send_header('Content-Disposition', f'attachment; filename="edit_{m.group(1)}.mp4"')
-            self.end_headers()
-            self.wfile.write(data)
-            return
+        j = JOBS.get(m.group(1)) if m else None
+        if j and j.get('status') == 'done' and os.path.exists(j['out']):
+            return self.send_video(j['out'], m.group(1))
         self.send(404, {'error': 'not found'})
 
     def do_POST(self):

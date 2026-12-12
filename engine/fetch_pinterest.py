@@ -12,7 +12,7 @@ so selection is the Pinterest search itself. Every request: pins whose text has 
 lingerie, cartoon, meme, couple, kid...) are skipped, then every GIF is vetted automatically (vet()).
 Searches run in parallel.  Needs: pip install gallery-dl
 """
-import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request
+import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, threading, time, urllib.request
 import cv2
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -85,11 +85,11 @@ def search(query, scan, timeout=300):
 
 # ------------------------------------------------------------------ automatic vetting (no human in the loop)
 def _faces(img):
-    k = min(1.0, 480 / max(img.shape[:2]))
+    k = min(1.0, R.DETECT_SIDE / max(img.shape[:2]))
     im = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
     g = cv2.equalizeHist(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
     h, w = g.shape
-    f = R.DETECTORS[0].detectMultiScale(g, 1.1, 6, minSize=(max(24, int(min(w, h) * 0.06)),) * 2)
+    f = R.DETECTORS[0].detectMultiScale(g, 1.15, 6, minSize=(max(24, int(min(w, h) * 0.08)),) * 2)
     return sorted((int(r[2]) for r in f), reverse=True), min(h, w)
 
 
@@ -102,6 +102,7 @@ def thumbs(path):
 
 
 _OCR = None
+MAX_GIF = 15 << 20   # bytes
 
 
 def burned_in_text(frames):
@@ -157,6 +158,33 @@ def vet(path, kept=None):
     return True, 'ok'
 
 
+def _memory_limit():
+    """Bytes this container may use (cgroup limit), else the machine's RAM."""
+    for p in ('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'):
+        try:
+            v = open(p).read().strip()
+            if v != 'max' and int(v) < (1 << 50):
+                return int(v)
+        except (OSError, ValueError):
+            pass
+    try:
+        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (ValueError, OSError):
+        return 512 << 20
+
+
+def vet_workers():
+    """Parallel vetting processes. Each one loads its own face + text detectors (~300 MB at peak), so the count is
+    set by memory as well as CPUs. VET_WORKERS overrides (the Docker image sets 1 for 512 MB servers)."""
+    if os.environ.get('VET_WORKERS', '').isdigit():
+        return max(1, int(os.environ['VET_WORKERS']))
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    return max(1, min(cpus, (_memory_limit() - (600 << 20)) // (350 << 20)))
+
+
 def _vet_one(path):
     try:
         ok, why = vet(path)
@@ -183,31 +211,48 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
     why = f'name "{request}" in pin text, no blocked words' if pat else 'no blocked words'
     log(f'   Pinterest: {len(pins)} GIF pins found, {len(match)} pass the pin-text check ({why})')
 
-    def dl(item):
+    lock = threading.Lock()
+    files, hashes = [], set()
+
+    def dl(item):   # each GIF goes straight to disk, so downloads never pile up in memory
         url, text = item
         try:
-            data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=60).read()
+            data = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}),
+                                          timeout=60).read(MAX_GIF + 1)
         except Exception:
-            return None
-        return url, text, data
-    files, hashes = [], set()
-    with cf.ThreadPoolExecutor(8) as ex:
-        for r in ex.map(dl, match[:max(count * 2, 30)]):
-            if not r:
-                continue
-            url, text, data = r
-            h = hashlib.md5(data).hexdigest()
+            return
+        if len(data) > MAX_GIF:   # huge GIF: too heavy to decode on a small server, plenty of others
+            return
+        h = hashlib.md5(data).hexdigest()
+        with lock:
             if h in hashes:
-                continue
+                return
             hashes.add(h)
-            path = os.path.join(dest, h + '.gif')
-            open(path, 'wb').write(data)
-            open(path + '.txt', 'w').write(text)
+        path = os.path.join(dest, h + '.gif')
+        with open(path, 'wb') as f:
+            f.write(data)
+        with open(path + '.txt', 'w') as f:
+            f.write(text)
+        del data
+        with lock:
             files.append(path)
+    with cf.ThreadPoolExecutor(4 if vet_workers() == 1 else 8) as ex:
+        list(ex.map(dl, match[:max(count * 2, 30)]))
+    files.sort()
     kept, rejected = {}, {}
-    with cf.ProcessPoolExecutor(max(1, (os.cpu_count() or 2))) as ex:
-        results = list(ex.map(_vet_one, files))
-    for path, ok, why, th in results:
+    workers = vet_workers()
+
+    def results():
+        if workers == 1:   # small server: one GIF at a time in this process (one copy of the detectors),
+            for f in files:   # and stop as soon as enough are usable
+                if len(kept) >= count:
+                    yield f, False, 'over count', None
+                else:
+                    yield _vet_one(f)
+        else:
+            with cf.ProcessPoolExecutor(workers) as ex:
+                yield from ex.map(_vet_one, files)
+    for path, ok, why, th in results():
         if ok:
             dup = next((n for n, o in kept.items() if float(np.mean(np.abs(o - th))) < 9), None)
             if dup:
@@ -215,10 +260,10 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
         if ok and len(kept) < count:
             kept[os.path.basename(path)] = th
         else:
-            rejected[os.path.basename(path)] = why if not ok else 'over count'
-            os.remove(path)
-            if os.path.exists(path + '.txt'):
-                os.remove(path + '.txt')
+            rejected[os.path.basename(path)] = why if why == 'over count' or not ok else 'over count'
+            for x in (path, path + '.txt', path + '.clip.json'):
+                if os.path.exists(x):
+                    os.remove(x)
     reasons = {}
     for w in rejected.values():
         w = re.sub(r'\(.*?\)|\d+%|of .*', '', w).strip()

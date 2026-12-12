@@ -11,6 +11,9 @@ COPY engine engine
 COPY ui ui
 COPY fonts fonts
 RUN mkdir -p out/orders plans uploads work
-ENV PORT=8080
+ENV PORT=8080 \
+    VET_WORKERS=1 \
+    OMP_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2
 EXPOSE 8080
 CMD ["python3", "ui/server.py"]

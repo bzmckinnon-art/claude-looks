@@ -85,13 +85,16 @@ def main():
     shots = plan['clip_count']
 
     step(f'2/3 clips: {shots} shots, gathering Pinterest GIFs for "{style}" now')
-    import fetch_pinterest as F
     work = os.path.join(ROOT, 'work', tag)
     try:
         for kw in plan['keywords']:
             print(f'   "{kw}":', flush=True)
-            n = F.gather(kw, os.path.join(work, slug(kw)), count=min(45, shots), scan=150,
-                         minutes=a.fetch_minutes, log=lambda m: print(m, flush=True))
+            # own process: the face + text detectors it loads are freed before the render starts
+            dest = os.path.join(work, slug(kw))
+            subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
+                            '--dest', dest, '--count', str(min(45, shots)), '--scan', '150',
+                            '--minutes', str(a.fetch_minutes)])
+            n = len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
             if n == 0:
                 print(f'QUESTION: I couldn’t find usable Pinterest GIFs for “{kw}”. Can you check the spelling, '
                       f'or give an example for me of who you mean (their full name)?', flush=True)
