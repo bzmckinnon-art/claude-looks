@@ -101,8 +101,8 @@
     },
     split: {
       label: 'Split',
-      desc: 'Transition edit (inspiration edit "split"): one clip per bar with punch-in jump cuts on the beats, '
-        + 'and split-screen wipes, white flashes, zoom-ins and whips between clips.',
+      desc: 'Transition edit (inspiration edit "split"): a new clip on every beat, zoom-in box at the start, hard '
+        + 'split screens on the downbeats and accents, a white flash on the biggest hits, hard cuts in between. No zooms.',
       unit: 'beat', burst: false, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
       alternate: false, singleSubject: false, style: 'split',
     },
@@ -421,35 +421,26 @@
   }
 
   function decorateSplit(slots, cuts, beats, fps, P, pace, hitAt) {
-    // one GIF per bar (two bars with "slower cuts"); the beats inside it are punch-in jump cuts of the same clip.
-    // Between clips the song picks the transition: a big hit -> white flash or zoom-in, a normal downbeat -> a
-    // split-screen wipe (alternating sides), a soft one -> a whip (blur).
-    const wipes = ['split_v', 'split_h', 'split_v2'];
-    const bigs = ['flash', 'zoomin'];
-    let w = 0, bgi = 0;
-    let g = -1, leader = null, j = 0, bars = 0, c = 0;
+    // Matched to the Split inspiration edit (e3): a NEW GIF on every cut (no jump cuts, no punch-ins, no zooms), the
+    // zoom-in box only on the very first clip. The customer's song picks every transition:
+    //   the biggest hits (a new section)        -> white flash that settles into the new clip
+    //   downbeats and accented beats            -> hard split screen: the new clip snaps into one half ON the beat,
+    //                                              then takes the whole frame a third of a beat later (left, right, top)
+    //   every other beat                        -> hard cut
+    const wipes = ['split_v', 'split_v2', 'split_h'];
+    let w = 0, lastFlash = -1e9;
+    const third = Math.max(3, Math.round(P / 3 * fps));
     slots.forEach((sl, k) => {
-      const down = cuts[k].kind === 'downbeat';
-      if (down) bars++;
-      const newGroup = k === 0 || (down && (pace !== 'slow' || bars % 2 === 1)) || (leader && sl.start_frame - leader.start_frame > 5 * fps);
-      if (newGroup) {
-        g++; leader = sl; j = 0;
-        sl.group = g;
-        const h = hitAt(cuts[k].q);
-        sl.trans = k === 0 ? 'zoomin' : h >= 1.8 ? bigs[bgi++ % 2] : h >= 0.7 ? wipes[w++ % 3] : 'blur';
-        const half = Math.round(P / 2 * fps);
-        sl.trans_frames = sl.trans === 'zoomin' ? Math.max(2, Math.min(14, sl.frames - 1))
-          : sl.trans.startsWith('split') ? Math.max(3, Math.min(half, sl.frames - 2))
-          : Math.max(2, Math.min(7, sl.frames - 1));
-        if (sl.trans.startsWith('split') && (slots[k - 1].frames < 4 || sl.frames < 6)) sl.trans = 'blur';
-      } else {
-        j++;
-        sl.group = g; sl.jump = j;
-        sl.trans = 'cut';
-        // punch in / out on every beat; harder on a strong beat
-        const z = hitAt(cuts[k].q) >= 1.3 ? 1.16 : 1.08;
-        sl.zoom = j % 2 ? [z, z + 0.02] : [1.0, 1.02];
-      }
+      delete sl.zoom; delete sl.group; delete sl.jump;
+      if (k === 0) { sl.trans = 'zoomin'; sl.trans_frames = Math.max(2, Math.min(14, sl.frames - 1)); return; }
+      const q = cuts[k].q, h = hitAt(q), down = cuts[k].kind === 'downbeat';
+      const pf = slots[k - 1].frames;
+      if (h >= 1.6 && sl.start_frame - lastFlash >= 16 * P * fps) {   // at most one flash every 4 bars, like the inspiration
+        sl.trans = 'flash'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); lastFlash = sl.start_frame;
+      } else if ((down && h >= 0.5) || h >= 1.15) {
+        const tf = Math.min(third, sl.frames - 2);
+        if (tf >= 3 && pf >= 3) { sl.trans = wipes[w++ % wipes.length]; sl.trans_frames = tf; } else { sl.trans = 'cut'; sl.trans_frames = 0; }
+      } else { sl.trans = 'cut'; sl.trans_frames = 0; }
     });
   }
 
