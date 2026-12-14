@@ -101,8 +101,8 @@
     },
     split: {
       label: 'Split',
-      desc: 'Transition edit (inspiration edit "split"): a new clip on every beat, zoom-in box at the start, hard '
-        + 'split screens on the downbeats and accents, a white flash on the biggest hits, hard cuts in between. No zooms.',
+      desc: 'Transition edit (inspiration edit "split"): a new clip on every beat, a slow zoom-in at the start, at most '
+        + '3 hard split screens on the song\'s biggest beats, hard cuts in between. No flashes, no other zooms.',
       unit: 'beat', burst: false, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
       alternate: false, singleSubject: false, style: 'split',
     },
@@ -424,8 +424,7 @@
     // Matched to the Split inspiration edit (e3): a NEW GIF on every cut (no jump cuts, no punch-ins, no zooms).
     //  - start: a slow zoom-in from a small box that lands exactly ON a beat (the first beat at least half a second
     //    in), then that clip holds until the next beat; the beats the zoom grows through are its own motion.
-    //  - at most 3 hard split screens and at most 2 white flashes (usually 1) per video, on the song's strongest hits,
-    //    spread out (splits: downbeats / accented beats, 1+ bar apart; flashes: below). The split: the
+    //  - no flashes; at most 3 hard split screens, only on the song's biggest beats (the strongest hits, a bar apart). The split: the
     //    new clip snaps into one half ON the beat, then the whole frame a third of a beat later (left, right, top).
     //  - every other beat: a hard cut.
     // 1) the slow zoom-in: merge the opening clips until the landing beat
@@ -474,12 +473,11 @@
       return out;
     };
     const all = slots.map((sl, k) => ({ k, h: hitAt(cuts[k].q), down: cuts[k].kind === 'downbeat' })).filter(c => c.k > 0);
-    // flashes: usually 1 (the biggest hit); a 2nd only on another very big hit 8+ bars away; never more than 2
-    let flashes = pick(all.filter(c => c.h >= 1.4), 2, 32, []);
-    if (flashes.length === 2 && flashes[1].h < 1.8) flashes = flashes.slice(0, 1);
+    // no flashes in Split (user, 2026-12-14)
+    const flashes = [];
     const third = Math.max(3, Math.round(P / 3 * fps));
-    const splits = pick(all.filter(c => (c.down && c.h >= 0.5) || c.h >= 0.9)
-      .filter(c => !flashes.some(fl => Math.abs(fl.k - c.k) <= 1) && slots[c.k].frames - 2 >= 3 && slots[c.k - 1].frames >= 3), 3, 4, flashes);
+    // splits only on the song's biggest beats: the 3 strongest hits (well above the song's usual beat), a bar apart
+    const splits = pick(all.filter(c => c.h >= 1.2 && slots[c.k].frames - 2 >= 3 && slots[c.k - 1].frames >= 3), 3, 4, []);
     flashes.forEach(c => { const sl = slots[c.k]; sl.trans = 'flash'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); });
     const wipes = ['split_v', 'split_v2', 'split_h'];
     splits.sort((x, y) => x.k - y.k).forEach((c, i) => { const sl = slots[c.k]; sl.trans = wipes[i % 3]; sl.trans_frames = Math.min(third, sl.frames - 2); });
