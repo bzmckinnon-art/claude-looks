@@ -625,6 +625,8 @@ def verify_cuts(path, plan):
             planned |= {c['start_frame'], c['end_frame']}
         if s.get('intro_clear_frame') is not None:
             planned.add(s['intro_clear_frame'])
+        if s.get('zoom_land_frame') is not None:
+            planned.add(s['zoom_land_frame'])
     for s in plan['slots']:   # a transition's own frames are planned too (split wipes finish half a beat later)
         if s.get('trans') and s.get('trans_frames'):
             planned |= set(range(s['start_frame'], s['start_frame'] + s['trans_frames'] + 1))

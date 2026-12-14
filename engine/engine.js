@@ -421,27 +421,55 @@
   }
 
   function decorateSplit(slots, cuts, beats, fps, P, pace, hitAt) {
-    // Matched to the Split inspiration edit (e3): a NEW GIF on every cut (no jump cuts, no punch-ins, no zooms), the
-    // zoom-in box only on the very first clip. The customer's song picks every transition:
-    //   the biggest hits (a new section)        -> white flash that settles into the new clip
-    //   downbeats and accented beats            -> hard split screen: the new clip snaps into one half ON the beat,
-    //                                              then takes the whole frame a third of a beat later (left, right, top)
-    //   every other beat                        -> hard cut
-    const wipes = ['split_v', 'split_v2', 'split_h'];
-    let w = 0, lastFlash = -1e9;
+    // Matched to the Split inspiration edit (e3): a NEW GIF on every cut (no jump cuts, no punch-ins, no zooms).
+    //  - start: a slow zoom-in from a small box that lands exactly ON a beat (the first beat at least half a second
+    //    in), then that clip holds until the next beat; the beats the zoom grows through are its own motion.
+    //  - at most 3 hard split screens and at most 2 white flashes (usually 1) per video, on the song's strongest hits,
+    //    spread out (splits: downbeats / accented beats, 1+ bar apart; flashes: below). The split: the
+    //    new clip snaps into one half ON the beat, then the whole frame a third of a beat later (left, right, top).
+    //  - every other beat: a hard cut.
+    // 1) the slow zoom-in: merge the opening clips until the landing beat
+    const minZoom = Math.round(0.5 * fps);
+    let land = 1;
+    while (land < slots.length - 2 && slots[land].start_frame < minZoom) land++;
+    if (land > 1) {
+      const covered = slots.slice(1, land).map(sl => sl.start_frame);
+      slots.splice(1, land - 1); cuts.splice(1, land - 1);
+      slots[0].covered_frames = covered;       // beats inside the zoom (QA: the zoom's growth hits them)
+    }
+    // the zoomed clip holds one beat after landing: drop the cut on the landing beat, keep the landing as a hit
+    const z = slots[0];
+    if (slots.length > 3) {
+      z.zoom_land_frame = slots[1].start_frame;
+      z.trans_frames = slots[1].start_frame;   // grows from frame 0 and is full size exactly on the landing beat
+      z.end_frame = slots[1].end_frame; z.frames = z.end_frame - z.start_frame;
+      z.dur_s = +(z.frames / fps).toFixed(4);
+      slots.splice(1, 1); cuts.splice(1, 1);
+    } else z.trans_frames = Math.max(2, z.frames - 1);
+    z.trans = 'zoomin';
+    slots.forEach((sl, k) => { sl.slot = k + 1; delete sl.zoom; delete sl.group; delete sl.jump; if (k) { sl.trans = 'cut'; sl.trans_frames = 0; } });
+    // 2) the strongest moments, spread out
+    const pick = (cands, max, gapBeats, taken) => {
+      const out = [];
+      cands.sort((x, y) => y.h - x.h || x.k - y.k);
+      for (const c of cands) {
+        if (out.length >= max) break;
+        const f = slots[c.k].start_frame;
+        if ([...out, ...taken].some(o => Math.abs(slots[o.k].start_frame - f) < gapBeats * P * fps - 1)) continue;
+        out.push(c);
+      }
+      return out;
+    };
+    const all = slots.map((sl, k) => ({ k, h: hitAt(cuts[k].q), down: cuts[k].kind === 'downbeat' })).filter(c => c.k > 0);
+    // flashes: usually 1 (the biggest hit); a 2nd only on another very big hit 8+ bars away; never more than 2
+    let flashes = pick(all.filter(c => c.h >= 1.4), 2, 32, []);
+    if (flashes.length === 2 && flashes[1].h < 1.8) flashes = flashes.slice(0, 1);
     const third = Math.max(3, Math.round(P / 3 * fps));
-    slots.forEach((sl, k) => {
-      delete sl.zoom; delete sl.group; delete sl.jump;
-      if (k === 0) { sl.trans = 'zoomin'; sl.trans_frames = Math.max(2, Math.min(14, sl.frames - 1)); return; }
-      const q = cuts[k].q, h = hitAt(q), down = cuts[k].kind === 'downbeat';
-      const pf = slots[k - 1].frames;
-      if (h >= 1.6 && sl.start_frame - lastFlash >= 16 * P * fps) {   // at most one flash every 4 bars, like the inspiration
-        sl.trans = 'flash'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); lastFlash = sl.start_frame;
-      } else if ((down && h >= 0.5) || h >= 1.15) {
-        const tf = Math.min(third, sl.frames - 2);
-        if (tf >= 3 && pf >= 3) { sl.trans = wipes[w++ % wipes.length]; sl.trans_frames = tf; } else { sl.trans = 'cut'; sl.trans_frames = 0; }
-      } else { sl.trans = 'cut'; sl.trans_frames = 0; }
-    });
+    const splits = pick(all.filter(c => (c.down && c.h >= 0.5) || c.h >= 0.9)
+      .filter(c => !flashes.some(fl => Math.abs(fl.k - c.k) <= 1) && slots[c.k].frames - 2 >= 3 && slots[c.k - 1].frames >= 3), 3, 4, flashes);
+    flashes.forEach(c => { const sl = slots[c.k]; sl.trans = 'flash'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); });
+    const wipes = ['split_v', 'split_v2', 'split_h'];
+    splits.sort((x, y) => x.k - y.k).forEach((c, i) => { const sl = slots[c.k]; sl.trans = wipes[i % 3]; sl.trans_frames = Math.min(third, sl.frames - 2); });
   }
 
   /**
@@ -722,7 +750,7 @@
     const cardCount = slots.reduce((n, s) => n + s.cards.length, 0);
     // coverage QA: every beat inside the video must have a cut, a card or the intro clear on its frame
     const hitFrames = new Set();
-    slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); });
+    slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); if (s.zoom_land_frame != null) hitFrames.add(s.zoom_land_frame); (s.covered_frames || []).forEach(f => hitFrames.add(f)); });
     const beatFrames = beats.filter(b => frameOf(b.t) >= minFrames && b.t < lastCutT).map(b => frameOf(b.t));
     const missed = beatFrames.filter(f => !hitFrames.has(f));
     // genetics: each line of the customer's text is a chapter caption (plan.captions); other styles: one text block
