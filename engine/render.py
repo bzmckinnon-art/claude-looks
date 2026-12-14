@@ -179,9 +179,11 @@ class Clip:
             self.why = 'no clear face'; return
         self.ok = True
 
-    def window(self, need_f, avoid=()):
+    def window(self, need_f, avoid=(), layout='full'):
         """Best clean window of need_f source frames -> (start_frame, crop) or None.
-        avoid: start frames already used; prefer windows far from them."""
+        avoid: start frames already used; prefer windows far from them.
+        layout 'eyes' / 'mouth' / 'jaw': a tight square on that part of the face (genetics close-ups); None if the
+        face is too small for a sharp close-up."""
         n, looping = self.n, need_f > self.n
         if looping:
             if not self.seam_ok:
@@ -208,10 +210,22 @@ class Clip:
             return None
         cx, cy, fs = (float(np.median([v[i] for v in win])) for i in range(3))
         m = min(self.w, self.h)
+        if layout in CLOSE:
+            k, dy = CLOSE[layout]
+            side = int(min(m, fs * k)); side -= side % 2
+            if side < 170:   # too few pixels for a sharp close-up (it is shown 1080 px wide)
+                return None
+            x = int(np.clip(cx - side / 2, 0, self.w - side))
+            y = int(np.clip(cy + fs * dy - side / 2, 0, self.h - side))
+            return best, (side, x, y)
         side = int(np.clip(fs * 2.5, m * 0.55, m)); side -= side % 2
         x = int(np.clip(cx - side / 2, 0, self.w - side))
         y = int(np.clip(cy - side / 2 - fs * 0.10, 0, self.h - side))
         return best, (side, x, y)
+
+
+# close-up layouts: square side (x face size) and centre offset below the face centre (x face size)
+CLOSE = {'eyes': (0.95, -0.16), 'mouth': (0.8, 0.42), 'jaw': (1.25, 0.32)}
 
 
 # ------------------------------------------------------------------ casting (which clip goes where)
@@ -230,33 +244,74 @@ def cast(plan, clips_dir, report):
     """Assign a clip + window to every slot and card, in timeline order."""
     fps = plan['fps']
     uses = []
-    for s in plan['slots']:
-        uses.append({'kind': 'slot', 'ref': s, 'kw': s['keyword'], 'start': s['start_frame'], 'n': s['frames']})
+    slots = plan['slots']
+    for si, s in enumerate(slots):
+        n = s['frames']
+        nxt = slots[si + 1] if si + 1 < len(slots) else None
+        if nxt and nxt.get('trans') in OVERLAP_TRANS:   # this clip keeps playing under the next one's transition
+            n += nxt.get('trans_frames', 0)
+        u = {'kind': 'slot', 'ref': s, 'kw': s['keyword'], 'start': s['start_frame'], 'n': n, 'layout': s.get('layout', 'full')}
+        if s.get('jump'):
+            u['jump'] = s['jump']
+        if s.get('group') is not None and not s.get('jump'):   # split style: the whole bar comes from this one GIF
+            grp = [x for x in slots if x.get('group') == s['group']]
+            span = grp[-1]['end_frame'] - s['start_frame'] + int(round(JUMP_S * fps)) * (len(grp) - 1)
+            last_next = slots[slots.index(grp[-1]) + 1] if slots.index(grp[-1]) + 1 < len(slots) else None
+            if last_next and last_next.get('trans') in OVERLAP_TRANS:
+                span += last_next.get('trans_frames', 0)
+            u['n_group'] = span
+        uses.append(u)
+        if s.get('second'):
+            uses.append({'kind': 'second', 'ref': s, 'kw': s['second']['keyword'], 'start': s['start_frame'], 'n': n,
+                         'layout': 'full', 'owner': u})
         for c in s['cards']:
             uses.append({'kind': 'card', 'ref': c, 'kw': c['keyword'], 'start': c['start_frame'],
-                         'n': c['end_frame'] - c['start_frame']})
-    uses.sort(key=lambda u: (u['start'], u['kind'] != 'slot'))
+                         'n': c['end_frame'] - c['start_frame'], 'layout': 'full'})
+    uses.sort(key=lambda u: (u['start'], u['kind'] != 'slot', u['kind'] != 'second'))
+    leader = None
     cache, bad, history = {}, set(), {}
     for k, u in enumerate(uses):
-        pool = [p for p in pool_for(clips_dir, u['kw']) if p not in bad]
+        if u['kind'] == 'slot' and u.get('jump') and leader and leader.get('group_ok'):
+            # punch-in jump cut: the same GIF a little further on
+            st = leader['src_start'] + int(round((u['start'] - leader['start'] + u['jump'] * JUMP_S * fps) / fps * leader['src_fps']))
+            u.update(path=leader['path'], src_start=st, crop=leader['crop'], src_fps=leader['src_fps'], src_n=leader['src_n'], reuse=0,
+                     same_as_leader=True)
+            continue
+        # a story search with too few GIFs borrows from its wider backup search (plan kw_fallback), own GIFs first
+        fb = (plan.get('kw_fallback') or {}).get(u['kw'])
+        pool = [p for p in pool_for(clips_dir, u['kw']) + (pool_for(clips_dir, fb) if fb else []) if p not in bad]
         if not pool:
             sys.exit(f"no usable clips for '{u['kw']}' in {os.path.join(clips_dir, slug(u['kw']))}/")
         fresh = [p for p in pool if p not in history]
         recent = {p for p, h in history.items() if k - h[-1][0] <= 6}
         # unused clips first (in library order), then the least recently used, never one used in the last 6
         order = fresh + sorted((p for p in pool if p in history and p not in recent), key=lambda p: history[p][-1][0])
+        if u['kind'] == 'second':   # the other panel: never the same GIF as its partner
+            order = [p for p in order if p != u['owner'].get('path')] or order
         pick = None
-        for p in order:
-            if p not in cache:
-                cache[p] = Clip(p)
-                if not cache[p].ok:
-                    report.append(f'  rejected {os.path.basename(p)} ({cache[p].why})')
-                    bad.add(p); continue
-            c = cache[p]
-            need_f = max(1, int(np.ceil(u['n'] / fps * c.fps)))
-            w = c.window(need_f, [h[1] for h in history.get(p, [])])
-            if w:
-                pick = (p, w); break
+        tries = [u['n_group'], u['n']] if u.get('n_group') else [u['n']]
+        for want in tries:
+            for p in order:
+                if p not in cache:
+                    cache[p] = Clip(p)
+                    if not cache[p].ok:
+                        report.append(f'  rejected {os.path.basename(p)} ({cache[p].why})')
+                        bad.add(p); continue
+                c = cache[p]
+                need_f = max(1, int(np.ceil(want / fps * c.fps)))
+                w = c.window(need_f, [h[1] for h in history.get(p, [])], u.get('layout', 'full'))
+                if w:
+                    pick = (p, w); break
+            if pick:
+                u['group_ok'] = bool(u.get('n_group')) and want == u['n_group']
+                break
+        if not pick and u.get('layout') in CLOSE:   # no GIF sharp enough for a close-up: a normal face shot
+            for p in order:
+                c = cache.get(p)
+                if c and c.ok:
+                    w = c.window(max(1, int(np.ceil(u['n'] / fps * c.fps))), [h[1] for h in history.get(p, [])])
+                    if w:
+                        pick = (p, w); u['layout'] = 'full'; break
         if not pick:
             sys.exit(f"{u['kind']} at frame {u['start']}: no usable clip left for '{u['kw']}' "
                      f"(add GIFs to {os.path.join(clips_dir, slug(u['kw']))}/)")
@@ -264,7 +319,13 @@ def cast(plan, clips_dir, report):
         history.setdefault(p, []).append((k, st))
         u['path'], u['src_start'], u['crop'], u['src_fps'], u['src_n'] = p, st, crop, cache[p].fps, cache[p].n
         u['reuse'] = len(history[p]) - 1
+        if u['kind'] == 'slot' and not u.get('jump'):
+            leader = u
     return uses
+
+
+OVERLAP_TRANS = ('dissolve', 'split_v', 'split_v2', 'split_h', 'slide')   # transitions that show the previous clip too
+JUMP_S = 0.15   # split style: each punch-in jump cut skips this far ahead in the GIF
 
 
 # ------------------------------------------------------------------ pixels
@@ -314,7 +375,9 @@ class Source:
 
     @staticmethod
     def _idx(u, k, fps):
-        return int(round(u['src_start'] + k / fps * u['src_fps']))
+        # floor, not round: rounding can step one frame past the end of the checked window and wrap the GIF back to
+        # its first frame (a jump off the beat)
+        return int(np.floor(u['src_start'] + k / fps * u['src_fps'] + 1e-6))
 
     def get(self, k):
         i = self._idx(self.u, k, self.fps) % self.n_src
@@ -328,16 +391,69 @@ class Source:
 def card_layer(img, c, S):
     """Tilted card image -> (bgr, alpha) on an SxS canvas."""
     cw = int(S * c['scale'])
-    card = cv2.resize(img, (cw, cw), interpolation=cv2.INTER_AREA)
+    ch = cw
+    if c.get('mode') == 'eyestrip':   # a wide strip of the eyes and brows (genetics)
+        h = img.shape[0]
+        band = img[int(h * 0.24):int(h * 0.62)]
+        ch = int(cw * band.shape[0] / band.shape[1])
+        card = cv2.resize(band, (cw, ch), interpolation=cv2.INTER_AREA)
+    else:
+        card = cv2.resize(img, (cw, cw), interpolation=cv2.INTER_AREA)
     cx, cy = S * (0.5 + c['dx']), S * (0.45 + c['dy'])
-    M = cv2.getRotationMatrix2D((cw / 2, cw / 2), c['angle'], 1.0)
+    M = cv2.getRotationMatrix2D((cw / 2, ch / 2), c['angle'], 1.0)
     M[0, 2] += cx - cw / 2
-    M[1, 2] += cy - cw / 2
+    M[1, 2] += cy - ch / 2
     bgr = cv2.warpAffine(card, M, (S, S), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-    a = cv2.warpAffine(np.full((cw, cw), 255, np.uint8), M, (S, S), flags=cv2.INTER_LINEAR)
+    a = cv2.warpAffine(np.full((ch, cw), 255, np.uint8), M, (S, S), flags=cv2.INTER_LINEAR)
     ys, xs = np.nonzero(a)
     bbox = (ys.min(), ys.max() + 1, xs.min(), xs.max() + 1) if len(ys) else (0, 0, 0, 0)
     return bgr, (a.astype(np.float32) / 255.0)[..., None], bbox
+
+
+# genetics panels: two clips on white, one above the other: (centre x, bottom edge, width, height), fractions of S
+PANELS = ((0.5, 0.475, 0.86, 0.40), (0.5, 0.94, 0.86, 0.40))
+
+
+def band(img, w, h):
+    """A w x h picture from a face-centred square: the full width, a band around the face."""
+    S = img.shape[0]
+    bh = int(S * h / w)
+    y0 = int(np.clip(S * 0.47 - bh / 2, 0, S - bh))
+    return cv2.resize(img[y0:y0 + bh], (w, h), interpolation=cv2.INTER_AREA)
+
+
+def panels(top, bottom, S):
+    out = np.full((S, S, 3), 255, np.uint8)
+    for img, (cx, by, pw, ph) in zip((top, bottom), PANELS):
+        w, h = int(S * pw), int(S * ph)
+        x0, y0 = int(S * cx - w / 2), int(S * by - h)
+        out[y0:y0 + h, x0:x0 + w] = band(img, w, h)
+    return out
+
+
+def zoom(img, z):
+    """Centre punch-in by factor z (>= 1)."""
+    if z <= 1.001:
+        return img
+    S = img.shape[0]
+    n = int(S / z)
+    o = (S - n) // 2
+    return cv2.resize(img[o:o + n, o:o + n], (S, S), interpolation=cv2.INTER_LINEAR)
+
+
+def slide(prev, new, e, S):
+    """The new clip slides in from the right over the old one, with a slanted leading edge."""
+    out = prev.copy()
+    off = int(S * (1 - e))
+    if off >= S:
+        return out
+    shifted = np.zeros_like(new)
+    shifted[:, off:] = new[:, :S - off]
+    slant = int(S * 0.12)
+    xs = np.arange(S)[None, :]
+    edge = off + (np.arange(S)[:, None] * slant // S)
+    mask = (xs >= edge)[..., None]
+    return np.where(mask, shifted, out)
 
 
 EMOJI_FONT = '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf'
@@ -376,11 +492,11 @@ def _runs(line, main_font_path):
     return runs
 
 
-def text_layer(content, style, S):
+def text_layer(content, style, S, baseline=None, scale=1.0):
     """The customer's text, exactly as typed (only wrapped to fit), -> (bgr, alpha, bbox) for the SxS square.
     Letters use the style's font; emoji use Noto Color Emoji; anything else DejaVu Sans Bold (never empty boxes)."""
     st = TEXT_STYLES[style]
-    k = S / 1080
+    k = S / 1080 * scale
     size, tr, sw, pitch, maxw = (st['size'] * k, st['tracking'] * k, max(1, round(st['stroke'] * k)),
                                  st['line_pitch'] * k, st['max_width'] * k)
     try:
@@ -458,7 +574,7 @@ def text_layer(content, style, S):
     fm, ff = fs
     im = Image.new('RGBA', (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    base = st['last_baseline'] * S - pitch * (len(lines) - 1)
+    base = (baseline if baseline is not None else st['last_baseline']) * S - pitch * (len(lines) - 1)
     laid = []
     for li, line in enumerate(lines):
         items, w = layout(line, fs)
@@ -481,6 +597,21 @@ def text_layer(content, style, S):
     return (cv2.cvtColor(arr[..., :3], cv2.COLOR_RGB2BGR), (arr[..., 3:].astype(np.float32) / 255.0), bbox), lines
 
 
+def clean_audio(path, out):
+    """A copy of the song's audio as a plain stereo WAV, for files ffmpeg cannot filter (odd channel layouts)."""
+    info = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=sample_rate,channels',
+                           '-of', 'csv=p=0', path], capture_output=True, text=True).stdout.strip().split(',')
+    sr, ch = int(info[0]), max(1, int(info[1]))
+    raw = subprocess.run(['ffmpeg', '-v', 'quiet', '-vn', '-i', path, '-f', 'f32le', '-c:a', 'pcm_f32le', '-'],
+                         capture_output=True).stdout   # stops where the layout breaks; what came before is kept
+    raw = raw[:len(raw) // (4 * ch) * 4 * ch]
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'f32le', '-ar', str(sr), '-ac', str(ch), '-i', '-', '-ac', '2', out],
+                       input=raw, capture_output=True)
+    if r.returncode or not os.path.exists(out):
+        sys.exit('could not read the song\'s audio')
+    return out
+
+
 # ------------------------------------------------------------------ QA
 def verify_cuts(path, plan):
     """QA: a hard cut (a new picture: low structural correlation with the frame before) may only happen on a
@@ -494,6 +625,9 @@ def verify_cuts(path, plan):
             planned |= {c['start_frame'], c['end_frame']}
         if s.get('intro_clear_frame') is not None:
             planned.add(s['intro_clear_frame'])
+    for s in plan['slots']:   # a transition's own frames are planned too (split wipes finish half a beat later)
+        if s.get('trans') and s.get('trans_frames'):
+            planned |= set(range(s['start_frame'], s['start_frame'] + s['trans_frames'] + 1))
     planned |= {f + 1 for f in planned}          # blurred whip-in frame -> sharp frame
     fade_from = plan['total_frames'] - int(round(plan.get('end_fade_s', 0) * plan['fps'])) - 1
     cap, prev, i, off = cv2.VideoCapture(path), None, 0, []
@@ -542,6 +676,9 @@ def main():
     uses = cast(plan, a.clips, report)
     slot_uses = [u for u in uses if u['kind'] == 'slot']
     card_uses = [u for u in uses if u['kind'] == 'card']
+    for u in uses:
+        if u['kind'] == 'second':
+            u['owner']['second'] = u
 
     tl = None
     if text:
@@ -549,10 +686,25 @@ def main():
             sys.exit(f"unknown text style '{text['style']}' (available: {', '.join(TEXT_STYLES)})")
         tlayer, tlines = text_layer(text['content'], text['style'], S)
         tl = (tlayer, text.get('start_frame', 0), text.get('end_frame', total))
+    # genetics: the customer's lines as chapter captions (each shown over its own frames)
+    CAP_POS = {'low': (None, 1.0), 'panel_top': (PANELS[0][1] - 0.035, 0.8), 'panel_bottom': (PANELS[1][1] - 0.035, 0.8)}
+    caps = []
+    for c in plan.get('captions') or []:
+        if c.get('style', 'normal') not in TEXT_STYLES:
+            sys.exit(f"unknown text style '{c.get('style')}'")
+        bl, sc = CAP_POS.get(c.get('pos', 'low'), (None, 1.0))
+        layer, lines = text_layer(c['content'], c.get('style', 'normal'), S, baseline=bl, scale=sc)
+        caps.append((layer, c['start_frame'], c['end_frame'], ' / '.join(lines)))
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     dur = total / fps
     fade = max(0.08, float(plan['audio'].get('fade_out_s', 0.08)))
+    # some phone / TikTok files carry a channel layout ffmpeg cannot resample (e.g. LFE+LFE2): then take the first
+    # two channels as plain left / right
+    # (it can switch layout part-way through): rebuild the track as a plain WAV from everything that decodes
+    if subprocess.run(['ffmpeg', '-v', 'error', '-vn', '-i', audio, '-af', 'afade=t=out:st=0:d=1', '-c:a', 'aac', '-f', 'null', '-'],
+                      capture_output=True).returncode:
+        audio = clean_audio(audio, os.path.splitext(os.path.abspath(a.out))[0] + '.audio.wav')
     enc = subprocess.Popen(
         ['ffmpeg', '-v', 'error', '-y', '-thread_queue_size', '2', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', str(fps), '-i', '-',
          '-ss', str(plan['audio']['start_s']), '-t', f'{dur:.4f}', '-i', audio,
@@ -565,20 +717,84 @@ def main():
     do_grade = a.grade == 'glam'
     end_fade_f = int(round(plan.get('end_fade_s', 0) * fps))
     canvas = np.zeros((H, W, 3), np.uint8)
-    cur_slot, src = -1, None
+    sources = {}         # id(use) -> Source, kept while its clip can still be on screen
+    cur_slot = -1
     live_cards = {}      # id(card use) -> Source
     frozen = []          # (bgr, alpha, end_frame) of earlier cards still stacked underneath
     flip = 0
+
+    def src_of(u):
+        if id(u) not in sources:
+            sources[id(u)] = Source(u, fps, S, do_grade)
+        return sources[id(u)]
+
+    def base(si, f):
+        """The slot's own picture at output frame f: layout (full / eyes / panels) and push-in zoom."""
+        u = slot_uses[si]
+        r, k = u['ref'], f - u['start']
+        img = src_of(u).get(k)
+        if r.get('layout') == 'panels' and u.get('second'):
+            img = panels(img, src_of(u['second']).get(k), S)
+        z = r.get('zoom')
+        if z:
+            img = zoom(img, z[0] + (z[1] - z[0]) * min(1.0, k / max(1, r['frames'] - 1)))
+        return img
+
     for f in range(total):
         si = max(i for i, u in enumerate(slot_uses) if u['start'] <= f)
         if si != cur_slot:
-            cur_slot, src = si, Source(slot_uses[si], fps, S, do_grade)
+            cur_slot = si
             frozen, live_cards = [], {}
             flip ^= 1
+            keep = {id(slot_uses[j]) for j in (si - 1, si) if j >= 0}
+            keep |= {id(slot_uses[j]['second']) for j in (si - 1, si) if j >= 0 and slot_uses[j].get('second')}
+            for key in [k for k in sources if k not in keep]:
+                del sources[key]
         u = slot_uses[si]
-        sq = src.get(f - u['start'])
-        if blur and f == u['start'] and si > 0:
-            sq = motion_blur(sq, horizontal=bool(flip))
+        r, k = u['ref'], f - u['start']
+        sq = base(si, f)
+        t, tf = r.get('trans'), r.get('trans_frames', 0)
+        if t is None:
+            if blur and k == 0 and si > 0:
+                sq = motion_blur(sq, horizontal=bool(flip))
+        elif t == 'blur':
+            if k == 0 and si > 0:
+                sq = motion_blur(sq, horizontal=bool(flip))
+        elif k < tf:
+            p = (k + 1) / (tf + 1)                 # 0..1 through the transition
+            e = 1 - (1 - p) ** 2                   # ease out
+            if t in OVERLAP_TRANS and si > 0:
+                prev = base(si - 1, f)
+                if t == 'dissolve':                # double exposure: the new clip melts in over the old one
+                    sq = cv2.addWeighted(sq, 0.45 + 0.55 * p, prev, 0.55 - 0.55 * p, 0)
+                elif t in ('split_v', 'split_v2'):  # the new clip takes one half first, then the whole square
+                    out = prev.copy()
+                    if t == 'split_v':
+                        out[:, :S // 2] = sq[:, :S // 2]
+                    else:
+                        out[:, S // 2:] = sq[:, S // 2:]
+                    sq = out
+                elif t == 'split_h':
+                    out = prev.copy()
+                    out[:S // 2] = sq[:S // 2]
+                    sq = out
+                elif t == 'slide':                 # slides in from the right with a slanted edge
+                    sq = slide(prev, sq, e, S)
+            elif t == 'fadein':
+                sq = (sq.astype(np.float32) * p).astype(np.uint8)
+            elif t == 'flash':                     # white flash that settles into the clip
+                w = 0.9 * (1 - p)
+                sq = cv2.addWeighted(sq, 1 - w, np.full_like(sq, 255), w, 0)
+            elif t == 'dip':                       # dark dip that lifts into the clip
+                sq = (sq.astype(np.float32) * (0.25 + 0.75 * e)).astype(np.uint8)
+            elif t == 'zoomin':                    # grows out of black from a small box
+                sc = 0.42 + 0.58 * e
+                n = max(2, int(S * sc))
+                small = cv2.resize(sq, (n, n), interpolation=cv2.INTER_AREA)
+                out = np.zeros_like(sq)
+                o0 = (S - n) // 2
+                out[o0:o0 + n, o0:o0 + n] = small
+                sq = out
         # cards
         active = [c for c in card_uses if c['start'] <= f < c['start'] + c['n']]
         for c in card_uses:
@@ -599,9 +815,12 @@ def main():
         for key, s2 in live_cards.items():
             k2 = f - s2.u['start']
             img = s2.get(k2)
-            if blur and k2 == 0:
+            if (blur or plan.get('transition') == 'per-slot') and k2 == 0:
                 img = motion_blur(img, horizontal=bool((s2.u['start'] // 3) % 2))
             blend(sq, card_layer(img, s2.u['ref'], S))
+        for layer, c0, c1, _ in caps:
+            if c0 <= f < c1:
+                blend(sq, layer)
         if tl and tl[1] <= f < tl[2]:
             blend(sq, tl[0])
         if end_fade_f and f >= total - end_fade_f:
@@ -616,7 +835,7 @@ def main():
 
     for u in uses:
         r = u['ref']
-        tag = 'card' if u['kind'] == 'card' else f"slot {r['slot']:02d}"
+        tag = 'card' if u['kind'] == 'card' else 'panel' if u['kind'] == 'second' else f"slot {r['slot']:02d}"
         report.append(f"  {tag:7} [{r['cut_on']:8}] f{u['start']:4d} +{u['n']:3d}  {u['kw']:12} {os.path.basename(u['path'])}"
                       f" @src{u['src_start']}" + (f" (reuse {u['reuse']}, other moment)" if u['reuse'] else ''))
     print('\n'.join(report))
@@ -624,8 +843,12 @@ def main():
     print(f"clips: {len(slot_uses)} slots + {len(card_uses)} cards = {len(uses)} shots from {distinct} different GIFs")
     if text:
         print(f"text ({text['style']}): " + ' / '.join(tlines))
+    for _, c0, c1, joined in caps:
+        print(f"caption f{c0}-{c1}: {joined}")
     got = int(subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries',
                               'stream=nb_read_frames', '-of', 'csv=p=0', a.out], capture_output=True, text=True).stdout.strip() or 0)
+    if audio.endswith('.audio.wav'):
+        os.remove(audio)
     n_cuts, off = verify_cuts(a.out, plan)
     print(f"QA beats: {plan.get('beats_hit', '?')}/{plan.get('beats_in_video', '?')} beats hit, {n_cuts} cuts, all on planned beat frames"
           + (f"; CHECK off-beat picture changes at frames {off}" if off else "; no off-beat cuts"))

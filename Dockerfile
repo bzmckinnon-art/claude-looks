@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY engine engine
 COPY ui ui
 COPY fonts fonts
+COPY models models
 RUN mkdir -p out/orders plans uploads work
 ENV PORT=8080 \
     VET_WORKERS=1 \

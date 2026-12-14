@@ -5,7 +5,7 @@ Order form for the Looks Edit Engine.
   python3 ui/server.py            -> open http://localhost:8080
 
 The page sends the song file plus the order fields; the server runs engine/make_edit.py
-(plan -> Pinterest fetch for the edit style -> render) in the background and streams its log.
+(plan -> Pinterest fetch for the requested edit -> render) in the background and streams its log.
 No dependencies beyond the engine's own.
 """
 import json, os, re, subprocess, sys, threading, time, uuid
@@ -22,6 +22,7 @@ ORDERS = os.path.join(ROOT, 'out', 'orders')
 AUDIO_EXT = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.mp4', '.mov', '.webm')
 MAX_UPLOAD = 60 * 1024 * 1024
 VIDEO_EXT = ('.mp4', '.mov', '.webm', '.m4v')
+EDIT_STYLES = ('basic', 'overlay', 'genetics', 'dissolve', 'split')
 INSPO = {}   # token -> (path, time) for inspiration edits uploaded before the order
 JOBS = {}
 LOCK = threading.Lock()   # one render at a time (CPU bound)
@@ -33,7 +34,7 @@ def run_job(job):
         job['status'] = 'running'
         cmd = [sys.executable, '-u', os.path.join(ROOT, 'engine', 'make_edit.py'),
                '--style', job['style'], '--song', job['song'], '--out', job['out'],
-               '--text', job['text'], '--text-style', job['text_style'], '--notes', job['notes']]
+               '--text', job['text'], '--text-style', job['text_style'], '--notes', job['notes'], '--edit', job['edit']]
         if job.get('inspo'):
             cmd += ['--inspo', job['inspo']]
         p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -194,10 +195,12 @@ class H(BaseHTTPRequestHandler):
                         break
                     left -= len(chunk)
             return self.send(code, body)
-        sq = O.check_style(style)
-        q = sq or O.read_notes(str(order.get('notes', '')))['question']
+        sq = O.check_style(style) or O.check_banned(style, 'requested edit')
+        tq = O.check_banned(str(order.get('text', '')), 'text on screen')
+        q = sq or tq or O.check_banned(str(order.get('notes', '')), 'notes') \
+            or O.read_notes(str(order.get('notes', '')))['question']
         if q:   # ask the customer before anything runs
-            return refuse({'question': q, 'field': 'style' if sq else 'notes'}, 200)
+            return refuse({'question': q, 'field': 'style' if sq else 'text' if tq else 'notes'}, 200)
         if not n:
             return refuse({'error': 'Import a song for your edit.', 'field': 'song'})
         if ext not in AUDIO_EXT:
@@ -206,6 +209,9 @@ class H(BaseHTTPRequestHandler):
             return refuse({'error': 'That file is over 60 MB. Please use a shorter or compressed file.', 'field': 'song'})
         if text_style != 'normal':
             return refuse({'error': 'Unknown text style.'})
+        edit = str(order.get('edit', 'overlay'))
+        if edit not in EDIT_STYLES:
+            return refuse({'error': 'Pick an edit style.'})
         inspo = None
         if order.get('inspo'):
             inspo = INSPO.pop(str(order['inspo']), (None, 0))[0]
@@ -219,7 +225,7 @@ class H(BaseHTTPRequestHandler):
         job = {'id': jid, 'status': 'queued', 'log': [], 'progress': '', 'error': '', 'question': '', 'video': f'/video/{jid}.mp4',
                'style': style, 'song': song, 'text': str(order.get('text', ''))[:200], 'text_style': text_style,
                'notes': str(order.get('notes', ''))[:500], 'out': os.path.join(ORDERS, jid + '.mp4'), 'created': time.time(),
-               'inspo': inspo}
+               'inspo': inspo, 'edit': edit}
         JOBS[jid] = job
         threading.Thread(target=run_job, args=(job,), daemon=True).start()
         self.send(200, {'id': jid})

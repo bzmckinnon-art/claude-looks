@@ -82,6 +82,34 @@ def read_notes(notes):
     return out
 
 
+# Never used anywhere in an edit (user rule 2026-12-14): Elliot Rodger and anything glorifying him, and the
+# racist slurs seen in inspiration edits. Checked on the requested edit, the on-screen text and the notes, and
+# on every Pinterest pin's text (engine/fetch_pinterest.py).
+BANNED = re.compile(r"elliot+\s*rodger|\brodger\b|\belliot+\b|supreme\s*gentleman|\bE\.?R\.?\b(?=[^a-z]|$)|"
+                    r"\binkwell|\bwasians?\b|\bcurry\s*cel|\bricecel|\bethnicel|"
+                    r"\b(go|going|went)\s+e\.?r\b|\bsaint\s+elliot+", re.I)
+BANNED_MSG = ('I can’t make an edit with that. Your {where} mentions something the edits never use '
+              '(Elliot Rodger, or a slur). Can you change it?')
+
+
+def check_banned(text, where):
+    """-> a message for the customer if text has banned content, else None."""
+    if text and BANNED.search(text):
+        return BANNED_MSG.format(where=where)
+    return None
+
+
+TOPIC = re.compile(r"\b(genetic|genetics|genes?|dna|lottery|looks|looksism|lookism|looksmax\w*|blackpill|jaw\w*|eyes?|canthal|"
+                   r"hunter|faces?|facial|beauty|ugly|pretty|attractive\w*|mog\w*|halo|height|bones?|bone structure|skull|"
+                   r"ratings?|ratio|symmetry|aesthetic\w*|features?|glow ?up|truth|reality|life|lifefuel|over|cope|"
+                   r"privilege|chad|stacy|becky|normie|nt|ltn|htn|psl)\b", re.I)
+
+
+def is_topic(request):
+    """Genetics style: is the requested edit a topic (shown with looksism faces) rather than a person?"""
+    return bool(TOPIC.search(request or ''))
+
+
 STYLE_RE = re.compile(r"^[A-Za-z0-9 .'&-]{2,60}$")
 
 
@@ -90,7 +118,7 @@ def check_style(style):
     if not s:
         return 'What should the edit be about? Can you give an example for me of who or what you want, like a person’s full name?'
     if not STYLE_RE.match(s):
-        return 'Can you type the edit style with letters and numbers only? Can you give an example for me?'
+        return 'Can you type the requested edit with letters and numbers only? Can you give an example for me?'
     if len(re.sub(r'[^a-z]', '', s.lower())) < 2:
         return 'I’m not sure who that is. Can you give an example for me of who or what you want, like a person’s full name?'
     return None

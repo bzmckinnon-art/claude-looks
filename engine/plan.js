@@ -13,11 +13,23 @@ if (!args.audio) {
   process.exit(2);
 }
 const sr = 44100;
-const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', args.audio, '-ac', '1', '-ar', String(sr), '-f', 'f32le', '-'], { maxBuffer: 1 << 30 });
+// some phone / TikTok files carry an odd channel layout (e.g. LFE+LFE2) that ffmpeg cannot downmix: then read
+// the first channel on its own
+const decode = (af) => execFileSync('ffmpeg', ['-v', 'error', '-i', args.audio, ...af, '-ac', '1', '-ar', String(sr), '-f', 'f32le', '-'],
+  { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
+let raw;
+try { raw = decode([]); } catch (e) { raw = decode(['-af', 'pan=mono|c0=c0']); }
 const samples = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 
 const analysis = E.analyzeAudio(samples, sr);
-const plan = E.buildPlan({
+if (args.bars) {   // how many one-bar story chapters this song has room for (story.py writes to fit)
+  const bars = analysis.beats.filter(b => b.downbeat && b.t < analysis.duration - 2).length + 1;
+  console.log(JSON.stringify({ bars, bpm: +(60 / analysis.period).toFixed(1), duration_s: +analysis.duration.toFixed(2) }));
+  process.exit(0);
+}
+let plan;
+try {
+plan = E.buildPlan({
   analysis,
   type: args.type || 'overlay',
   text: args.text || '',
@@ -29,9 +41,16 @@ const plan = E.buildPlan({
   seed: +(args.seed || 1),
   start: args.start || 'pickup',
   overlays: args.overlays,   // heavy | normal | none; default: by tempo (OVERLAY_MIN_BPM)
+  pace: args.pace,           // fast | slow (notes "faster cuts" / "slower cuts" on the new styles)
+  story: args.story ? JSON.parse(fs.readFileSync(args.story, 'utf8')) : null,   // genetics: engine/story.py output
 });
+} catch (e) { console.error(e.message); process.exit(1); }
 plan.audio.file = args.audio;
-if (args.transition === 'none' || args.transition === 'blur') plan.transition = args.transition;
+if (args.transition === 'none' || args.transition === 'blur') {
+  // notes "no blur / hard cuts / no transitions": every transition becomes a hard cut on the beat
+  if (args.transition === 'none') plan.slots.forEach(sl => { if (sl.trans && sl.trans !== 'cut') { sl.trans = 'cut'; sl.trans_frames = 0; } });
+  plan.transition = plan.transition === 'per-slot' && args.transition === 'blur' ? 'per-slot' : args.transition;
+}
 if (plan.rejected_keywords.length) console.error('Rejected (not in niche list):', plan.rejected_keywords.join(', '));
 const out = args.out || `plans/plan_${plan.edit_type}_${Date.now()}.json`;
 fs.writeFileSync(out, JSON.stringify(plan, null, 2));

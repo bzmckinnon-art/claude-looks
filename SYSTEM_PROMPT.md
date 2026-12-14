@@ -20,11 +20,12 @@ If installing rapidocr pulls in `opencv-python` 5.x, uninstall it and reinstall 
 
 ---
 
-## 1. The order form (4 boxes)
+## 1. The order form (5 boxes)
 
 | box | required | what the system does |
 |---|---|---|
-| **Edit style** | yes | Who or what the edit is about, **Whatever the customer types**: any person, look or vibe. The GIFs found on Pinterest for it make the edit. Built-in categories: `pretty boy`, `chad`, `stacy`, `looksism` (= all three). |
+| **Requested edit** | yes | Who or what the edit is about, **whatever the customer types**: any person, look or vibe, or for Genetics any idea to tell a story about (“t1 smiles”, “its over for you”). The GIFs found on Pinterest for it make the edit; Genetics searches Pinterest per chapter of its story. Built-in categories: `pretty boy`, `chad`, `stacy`, `looksism` (= all three). |
+| **Edit style** | yes | One of **Basic, Overlay, Genetics, Dissolve, Split** (section 4a). Default Overlay. |
 | **Song** | yes | The customer imports the file (mp3, wav, m4a, aac, ogg, flac, mp4, mov, webm; max 60 MB). The video is **exactly as long as the song**, with a **2 s audio fade-out**. Never looped or padded. |
 | **Text on screen** + **Text style** | no | Shown **exactly as the customer typed it**, word for word (only wrapped to fit). Empty means no text. The system **never writes its own text**. Text style `Normal` is the only option for now. |
 | **Additional notes** | no | Understood: video length (“make it 10 seconds”, “0:12”, “length 20”), “faster cuts”, “slower cuts”, “no overlay cards”, “lots of overlays” (also “hella overlays”, “overlays everywhere”), “shift with the music”, “no blur / hard cuts”, “full song”. Optional **inspiration edit** (video upload): we read its cut pace and overlays, never its clips. |
@@ -56,6 +57,29 @@ renders, and **deletes the folder**. No clip library, and nothing is reused betw
 
 1080×1920 at 30 fps. Every clip is hard-cropped **1:1 centred on the face** (face about 40% of the square, eyes slightly above centre),
 given the glam grade, scaled to 1080×1080 and placed at y = 420. Black bars sit above and below.
+
+## 4a. The five edit styles: what each does and when it is right
+
+Every style cuts on every beat of the customer's song, and **every effect is decided by that song**, never copied
+from an inspiration edit's song: the engine measures each beat's hit strength relative to the song's own median beat
+(`hitAt`) and picks the effect from it. Big hit (>= 1.8x) / accent (>= 1.35x, 1.2x with lots of overlays) /
+hit (>= 0.8x, 0.7x) / soft (< 0.6-0.7x).
+
+| style | what it does | right for |
+|---|---|---|
+| **Basic** | Just clips: full-frame face shots, hard cuts on every beat (plus half-beat cuts where the song hits). No cards, no effects. | Any song; when the clips should speak for themselves. |
+| **Overlay** | Tilted photo cards over the person's face. Intro **card stack** (a card on every beat and on every half beat where the song hits), a **card moment** on bars where the song accents the downbeat and hits again inside the bar, single **card pops** on big off-beat hits, **whip blur** on hard cuts and a **ghost dissolve** on soft beats. Card position and size vary but always cover the face. | Upbeat, fast songs. Cards only at >= 115 BPM unless the notes ask for lots of overlays (then on every bar where the song hits). |
+| **Genetics** | Story edit, **written for each order** from the requested edit (`engine/story.py`): whatever the customer types (“t1 smiles”, “its over for you”, a person) becomes a story with a hook, a middle that builds and an ending. Claude writes it when `ANTHROPIC_API_KEY` is set (model `claude-opus-5-5`); without a key, or if that fails, the template library writes it, so an order never fails. Each chapter has its own caption, its own Pinterest search and a close-up on what the story is about (eyes, mouth, jaw, face). Chapters on the bars: **hook** (dissolves, flash on big hits), **rating ladder** (slanted slide-ins, one item per beat), **close-ups** (push-in zoom, flash into the chapter), **cards** (fast songs / lots of overlays only), **two panels on white** (the request vs a respectful contrast: smiling vs straight face, never a “bad” face), **outro**. A short song keeps the most important chapters (hook and outro always). If the customer types lines, those are the captions exactly as typed (“a > b > c” = ladder, “x vs y” = panels) and the story only picks the clips. Generated captions never insult or mock anyone and never use banned words. | Any idea, feature or person told as a story: “t1 smiles”, “hunter eyes”, “its over for you”, “the genetic lottery”. |
+| **Dissolve** | Every clip melts into the next (double exposure), fade-in from black, **dark dip** on every second downbeat that the song accents, slow push-in on the last clip. | Slow, moody, emotional songs. |
+| **Split** | One GIF per bar (two with “slower cuts”) with **punch-in jump cuts** on each beat (harder on strong beats). Between clips: **zoom-in from a small box** (start), and by hit: big hit -> white flash / zoom-in, normal downbeat -> split-screen wipe (left half, top half, right half), soft -> whip. | One person, songs with a clear bar-by-bar beat. |
+
+Notes still apply to every style: “faster / slower cuts” change the pace, “no overlay cards” removes cards,
+“no blur / hard cuts” turns every transition into a hard cut, “lots of overlays” adds cards where the song hits.
+An **inspiration edit** can set the pace and turn cards off; it never copies clips, text or the inspiration's song.
+
+**Never used anywhere** (user rule 2026-12-14): Elliot Rodger or anything about him, and slurs. Checked in the
+requested edit, the text and the notes (the customer is asked to change it) and in every Pinterest pin's text.
+Inspiration edits are read for their style only; their captions are never reused.
 
 ## 4. Edit style (reference #1, “overlay”, the default)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Gather clips from Pinterest ON THE SPOT for what the customer typed as the edit style.
+Gather clips from Pinterest ON THE SPOT for what the customer typed as the requested edit.
 Nothing is stored between orders: each order gets its own fresh folder, deleted after the render.
 
   python3 engine/fetch_pinterest.py --request "<what the customer typed>" --dest work/<order>/<style> --count 40
@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import render as R
+import order as O
 
 # Search queries and the words a pin's text must contain, per request.
 # names=None: a looks CATEGORY. Pin text describes the picture ("a young man smiling...") and almost never
@@ -32,7 +33,7 @@ REQUESTS = {
 EXCLUDE = re.compile(r'shirtless|no shirt|topless|bikini|lingerie|underwear|swimsuit|naked|nude|\bbra\b|sexy|\bhot\b|'
                      r'kiss|couple|boyfriend|girlfriend|cartoon|anime|webtoon|manhwa|manga|comic|drawing|\bart\b|'
                      r'animation|meme|funny|gigachad|roblox|sims|game|\bkid\b|\bkids\b|child|baby|teen|'
-                     r'sunglass|glasses|shades|aviators', re.I)
+                     r'sunglass|glasses|shades|aviators|' + O.BANNED.pattern, re.I)
 ALIASES = {'pretty boy': 'pretty_boy', 'prettyboy': 'pretty_boy'}
 TEXT_KEYS = ('title', 'grid_title', 'description', 'closeup_unified_description', 'closeup_description',
              'auto_alt_text', 'seo_alt_text', 'alt_text', 'seo_title', 'link')
@@ -91,6 +92,29 @@ def _faces(img):
     return sorted((int(r[2]) for r in f), reverse=True), min(h, w)
 
 
+# Second opinion on the face (YuNet, a small neural face detector, models/yunet_n_640_640.onnx from
+# github.com/ShiqiYu/libfacedetection.train). The Haar detector can mistake a body part for a face; YuNet does not.
+# A GIF passes only if YuNet sees the real face inside the square the renderer will crop.
+_YUNET = None
+
+
+def yunet_face(img):
+    """-> (cx, cy, size) of the biggest face, or None."""
+    global _YUNET
+    if _YUNET is None:
+        _YUNET = cv2.FaceDetectorYN.create(os.path.join(R.ROOT, 'models', 'yunet_n_640_640.onnx'), '', (640, 640), 0.6, 0.3, 20)
+    h, w = img.shape[:2]
+    k = 640 / max(h, w)
+    pad = np.zeros((640, 640, 3), np.uint8)
+    r = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    pad[:r.shape[0], :r.shape[1]] = r
+    _, fc = _YUNET.detect(pad)
+    if fc is None or not len(fc):
+        return None
+    b = max(fc, key=lambda x: x[2] * x[3])
+    return ((b[0] + b[2] / 2) / k, (b[1] + b[3] / 2) / k, max(b[2], b[3]) / k)
+
+
 def thumbs(path, frames=None):
     if frames is None:
         frames, _ = R.read_all(path)
@@ -133,9 +157,16 @@ def vet(path, kept=None):
     seen = sum(1 for v in c.hits.values() if v) / len(c.hits)
     if seen < 0.6:
         return False, f'face visible in only {seen:.0%} of the GIF'
-    if c.window(max(3, int(c.fps * 0.5))) is None:
+    win = c.window(max(3, int(c.fps * 0.5)))
+    if win is None:
         return False, 'no clean 0.5 s window (internal cuts everywhere)'
     frames, _ = R.read_all(path)   # (decoded once here for the remaining checks and the thumbnails)
+    side, x0, y0 = win[1]
+    found = [v for v in (yunet_face(frames[i]) for i in np.linspace(0, len(frames) - 1, 8).astype(int)) if v]
+    if len(found) < 4:
+        return False, 'no clear face (second check)'
+    if sum(1 for v in found if x0 <= v[0] <= x0 + side and y0 <= v[1] <= y0 + side) < 0.75 * len(found):
+        return False, 'face not where the crop is (body shot)'
     idx = np.linspace(0, len(frames) - 1, min(16, len(frames))).astype(int)
     sizes, multi = [], 0
     for i in idx:

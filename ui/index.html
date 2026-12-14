@@ -76,6 +76,14 @@
   .drop-change { margin-left: auto; color: var(--red); font-weight: 700; font-size: 13px; display: none; }
   .drop.has .drop-change { display: block; }
   .inspo-drop { margin-top: 12px; padding: 14px 18px; }
+  .styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .sty { position: relative; display: flex; flex-direction: column; gap: 4px; border: 1.5px solid var(--line); border-radius: 14px; padding: 14px 14px 14px 40px; cursor: pointer; background: #fff; transition: all .15s; }
+  .sty:hover { border-color: var(--red-line); }
+  .sty input { position: absolute; left: 14px; top: 16px; accent-color: var(--red); width: 16px; height: 16px; margin: 0; }
+  .sty b { font-size: 14.5px; }
+  .sty span { font-size: 13px; color: var(--ink-2, #444); }
+  .sty i { font-style: normal; font-size: 12px; color: var(--ink-3); }
+  .sty:has(input:checked) { border-color: var(--red); background: var(--red-soft); }
   .inspo-drop .opt { font-weight: 500; }
 
   .text-row { display: grid; grid-template-columns: 1fr 168px; gap: 12px; align-items: start; }
@@ -159,17 +167,29 @@
 <main>
   <form id="f" novalidate>
     <div class="step">
-      <div class="step-head"><span class="num">1</span><label class="title" for="style">Edit style<span class="req" aria-hidden="true">*</span></label></div>
-      <p class="hint">Type whoever or whatever you want the edit to be about. We search Pinterest for exactly what you type and build your edit from the GIFs we find.</p>
+      <div class="step-head"><span class="num">1</span><label class="title" for="style">Requested edit<span class="req" aria-hidden="true">*</span></label></div>
+      <p class="hint">Who or what the edit is about: a person (“taylor hill”), a category (“chad”, “stacy”, “pretty boy”, “looksism”) or, for a Genetics edit, any idea to tell a story about (“t1 smiles”, “its over for you”).</p>
       <div class="body">
-        <input type="text" id="style" maxlength="60" placeholder="Type anyone or any style" autocomplete="off" spellcheck="false" required>
+        <input type="text" id="style" maxlength="60" placeholder="e.g. taylor hill, chad, the genetic lottery" autocomplete="off" spellcheck="false" required>
         <p class="field-err" id="style-err" role="alert"></p>
         <div class="ask" id="style-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
       </div>
     </div>
 
     <div class="step">
-      <div class="step-head"><span class="num">2</span><span class="title">Song<span class="req" aria-hidden="true">*</span></span></div>
+      <div class="step-head"><span class="num">2</span><span class="title" id="edit-label">Edit style<span class="req" aria-hidden="true">*</span></span></div>
+      <p class="hint">How your edit looks. Every style cuts on the beat of your song, and its effects land where your song hits.</p>
+      <div class="body styles" role="radiogroup" aria-labelledby="edit-label">
+        <label class="sty"><input type="radio" name="edit" value="basic"><b>Basic</b><span>Just clips, hard cuts on every beat.</span><i>Best for any song, when the clips should speak for themselves.</i></label>
+        <label class="sty"><input type="radio" name="edit" value="overlay" checked><b>Overlay</b><span>Tilted photo cards stack over the face on the song’s hits.</span><i>Best for upbeat, fast songs (cards appear on songs of 115 BPM or more, or when your notes ask for lots of overlays).</i></label>
+        <label class="sty"><input type="radio" name="edit" value="genetics"><b>Genetics</b><span>A story edit written for your request: captions on the beat, a rating ladder, close-ups, side-by-side panels.</span><i>Best for an idea or a feature: “t1 smiles”, “hunter eyes”, “its over for you”, “the genetic lottery”.</i></label>
+        <label class="sty"><input type="radio" name="edit" value="dissolve"><b>Dissolve</b><span>Clips melt into each other, dark dips on big beats.</span><i>Best for slow, moody or emotional songs.</i></label>
+        <label class="sty"><input type="radio" name="edit" value="split"><b>Split</b><span>One clip per bar with punch-in jump cuts; split-screen wipes, flashes and zoom-ins between clips.</span><i>Best for one person and songs with a clear bar-by-bar beat.</i></label>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="num">3</span><span class="title">Song<span class="req" aria-hidden="true">*</span></span></div>
       <p class="hint">Import the sound for your edit. The video is as long as the song and fades out over the last 2 seconds.</p>
       <div class="body">
         <label class="drop" id="drop" for="song">
@@ -184,13 +204,15 @@
     </div>
 
     <div class="step">
-      <div class="step-head"><span class="num">3</span><label class="title" for="text">Text on screen<span class="opt">optional</span></label></div>
-      <p class="hint">Shown on your edit exactly as you type it. Press Enter for a new line. Leave it empty for no text.</p>
+      <div class="step-head"><span class="num">4</span><label class="title" for="text">Text on screen<span class="opt">optional</span></label></div>
+      <p class="hint" id="text-hint">Shown on your edit exactly as you type it. Press Enter for a new line. Leave it empty for no text.</p>
+      <p class="hint" id="text-hint-genetics" hidden>Genetics writes the story for you from your requested edit (“t1 smiles”, “its over for you”, a person…): the captions on the beat and the clips for each part. Leave this empty for that. Want your own words? Type them, one caption per line, and they are used exactly as typed: put “&gt;” between items for a rating ladder (“5/10 &gt; 7/10 &gt; 9/10”, one per beat) and “vs” for two panels (“smiling vs straight face”).</p>
       <div class="body">
         <div class="text-row">
           <div>
             <textarea id="text" maxlength="200" placeholder="Type your on-screen text"></textarea>
             <div class="count"><span id="tcount">0</span>/200</div>
+            <div class="ask" id="text-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
           </div>
           <div class="style-card">
             <small>Text style</small>
@@ -202,7 +224,7 @@
     </div>
 
     <div class="step" style="border-bottom:0">
-      <div class="step-head"><span class="num">4</span><label class="title" for="notes">Additional notes<span class="opt">optional</span></label></div>
+      <div class="step-head"><span class="num">5</span><label class="title" for="notes">Additional notes<span class="opt">optional</span></label></div>
       <p class="hint">Anything extra, like “make it 10 seconds”, “faster cuts”, “slower cuts”, “lots of overlays”, “no overlay cards” or “no blur”. Without a length, the edit is as long as your song.</p>
       <div class="body"><textarea id="notes" maxlength="300" placeholder="e.g. make it 10 seconds"></textarea>
         <div class="ask" id="notes-ask" role="alert"><span class="ask-icon">?</span><div><b>Quick question</b><span></span></div></div>
@@ -267,7 +289,7 @@ function syncText() {
 }
 $('text').addEventListener('input', syncText);
 
-// ---------- edit style
+// ---------- requested edit
 $('style').addEventListener('input', () => clearErr('style'));
 const errBox = (k) => k === 'song' ? $('drop') : k === 'inspo' ? $('inspo-drop') : $(k);
 function setErr(k, msg) { $(k + '-err').textContent = msg; $(k + '-err').classList.add('show'); errBox(k).classList.add('invalid'); }
@@ -334,14 +356,18 @@ function setBusy(b) {
   $('drop').style.pointerEvents = b ? 'none' : '';
 }
 function ask(field, msg) {
-  const box = $((field === 'style' ? 'style' : field === 'song' ? 'song' : 'notes') + '-ask') || $('notes-ask');
+  const box = $((field === 'style' ? 'style' : field === 'song' ? 'song' : field === 'text' ? 'text' : 'notes') + '-ask') || $('notes-ask');
   box.querySelector('span:last-child').textContent = msg; box.classList.add('show');
   box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  const input = field === 'style' ? $('style') : field === 'song' ? null : $('notes');
+  const input = field === 'style' ? $('style') : field === 'song' ? null : field === 'text' ? $('text') : $('notes');
   if (input) setTimeout(() => input.focus({ preventScroll: true }), 350);
 }
 function clearAsks() { document.querySelectorAll('.ask').forEach(a => a.classList.remove('show')); }
-['style', 'notes'].forEach(k => $(k).addEventListener('input', () => $(k + '-ask').classList.remove('show')));
+['style', 'notes', 'text'].forEach(k => $(k).addEventListener('input', () => $(k + '-ask').classList.remove('show')));
+const editStyle = () => (document.querySelector('input[name=edit]:checked') || {}).value || 'overlay';
+function syncStyleHints() { const g = editStyle() === 'genetics'; $('text-hint').hidden = g; $('text-hint-genetics').hidden = !g; }
+document.querySelectorAll('input[name=edit]').forEach(r => r.addEventListener('change', syncStyleHints));
+syncStyleHints();
 function showErr(msg) { $('err').textContent = msg; $('err').classList.add('show'); }
 
 $('f').addEventListener('submit', async (e) => {
@@ -362,7 +388,7 @@ $('f').addEventListener('submit', async (e) => {
   placeholderScreen('Making your edit…'); $('plabel').textContent = 'Live text preview';
   stage(0, 3, 'Uploading ' + file.name + '…');
   if (window.innerWidth <= 900) $('progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  const order = { style, filename: file.name, text: $('text').value.replace(/\s+$/, ''), text_style: $('textstyle').value, notes: $('notes').value.trim() };
+  const order = { style, filename: file.name, text: $('text').value.replace(/\s+$/, ''), text_style: $('textstyle').value, notes: $('notes').value.trim(), edit: editStyle() };
   try {
     if (inspoFile) {
       stage(0, 2, 'Uploading your inspiration edit…');
@@ -405,7 +431,7 @@ async function poll(id, misses) {
     if (window.innerWidth <= 900) $('screen').scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
-  if (j.status === 'question') return askBack(/song/i.test(j.question) ? 'song' : /GIFs for|who you mean/.test(j.question) ? 'style' : 'notes', j.question);
+  if (j.status === 'question') return askBack(/song/i.test(j.question) && !/lines/.test(j.question) ? 'song' : /GIFs for|who you mean|requested edit/.test(j.question) ? 'style' : /text|lines/.test(j.question) ? 'text' : 'notes', j.question);
   if (j.status === 'failed') return fail(j.error || 'Something went wrong while making your edit. Please try again.');
   if (/== 3\/3/.test(txt)) {
     const m = /rendering (\d+)%/.exec(j.progress || ''); const p = m ? +m[1] : 0;

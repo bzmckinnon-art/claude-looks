@@ -78,7 +78,39 @@
       unit: 'auto', burst: true, flurry: true, hold: true, intro: true, midCards: true, transition: 'blur',
       alternate: false, singleSubject: true,
     },
+    // ---- styles the customer picks on the order form (2026-12-14). See SYSTEM_PROMPT.md for when each fits.
+    basic: {
+      label: 'Basic',
+      desc: 'Just clips: full-frame shots, hard cuts on every beat, no cards, no effects.',
+      unit: 'auto', burst: true, flurry: true, hold: true, intro: false, midCards: false, transition: 'none',
+      alternate: false, singleSubject: false, style: 'basic',
+    },
+    genetics: {
+      label: 'Genetics',
+      desc: 'Story edit about looks and genetics (inspiration edit "genetics"): chapters with the customer\'s captions, '
+        + 'a rating ladder, eye close-ups, side-by-side panels, dissolves and white flashes.',
+      unit: 'beat', burst: false, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
+      alternate: false, singleSubject: false, style: 'genetics',
+    },
+    dissolve: {
+      label: 'Dissolve',
+      desc: 'Soft edit (inspiration edit "dissolve"): every clip melts into the next (double exposure), '
+        + 'dark dips on big downbeats, slow push-in on the last clip.',
+      unit: 'beat', burst: true, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
+      alternate: false, singleSubject: false, style: 'dissolve',
+    },
+    split: {
+      label: 'Split',
+      desc: 'Transition edit (inspiration edit "split"): one clip per bar with punch-in jump cuts on the beats, '
+        + 'and split-screen wipes, white flashes, zoom-ins and whips between clips.',
+      unit: 'beat', burst: false, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
+      alternate: false, singleSubject: false, style: 'split',
+    },
   };
+  // Styles shown on the order form, in order. 'overlay' is the card style (overlay / muse by request).
+  const STYLES = ['basic', 'overlay', 'genetics', 'dissolve', 'split'];
+  // Genetics chapters ("devices"), in story order.
+  const STORY = ['hook', 'ladder', 'eyes', 'cards', 'panels', 'outro'];
 
   // Slowest tempo (beats per minute) that still counts as upbeat and high tempo: overlay cards are used only
   // at or above it (user rule, 2026-12-12).
@@ -245,6 +277,182 @@
   // mulberry32: deterministic shuffles from a seed
   function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
+  // ---------------------------------------------------------------- style helpers
+  // Genetics (story) chapters over the song's bars. Each line the customer typed becomes a chapter:
+  //   a line with " > " between items  -> rating ladder, one item per beat ("5/10 > 6/10 > 7/10")
+  //   a line with " vs "               -> two panels side by side, one caption each ("7/10 life vs 5/10 life")
+  //   first line -> hook, last line (3+ lines) -> outro, the others -> eye close-ups / cards
+  // No text: the full story without captions. Never invents text.
+  function storyChapters(o, beats, bodyStartQ, lastCutT, P, overlayCards) {
+    const lines = o.text && String(o.text).trim() ? String(o.text).replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean) : [];
+    const bars = [];
+    beats.forEach((b, i) => { if (b.downbeat && 4 * i > bodyStartQ && b.t + P < lastCutT) bars.push(4 * i); });
+    const nBars = bars.length + 1;                       // + the stretch before the first downbeat
+    let specs;
+    if (lines.length) {
+      const mid = ['eyes', overlayCards ? 'cards' : 'eyes', 'hook'];
+      let m = 0;
+      specs = lines.map((line, i) => {
+        if (/\s>\s/.test(line)) return { device: 'ladder', line, items: line.split(/\s>\s/).map(x => x.trim()).filter(Boolean) };
+        if (/\svs\.?\s/i.test(line)) return { device: 'panels', line, pair: line.split(/\svs\.?\s/i).map(x => x.trim()) };
+        if (i === 0) return { device: 'hook', line };
+        if (i === lines.length - 1 && lines.length >= 3) return { device: 'outro', line };
+        return { device: mid[m++ % mid.length], line };
+      });
+    } else if (o.story && o.story.chapters && o.story.chapters.length) {
+      // the written story (engine/story.py): cards become plain chapters when the song has no overlay cards
+      specs = o.story.chapters.map(c => ({ ...c, device: c.device === 'cards' && !overlayCards ? 'hook' : c.device }));
+    } else {
+      const want = Math.min(STORY.length, nBars);
+      const prio = ['hook', 'eyes', 'panels', 'outro', 'ladder', 'cards'].filter(d => d !== 'cards' || overlayCards).slice(0, want);
+      specs = STORY.filter(d => prio.includes(d)).map(device => ({ device, line: null }));
+      if (!specs.length) specs = [{ device: 'hook', line: null }];
+    }
+    if (lines.length && o.story && o.story.chapters) {
+      // the customer's lines win; the story only lends each one its searches and close-up
+      const pool = o.story.chapters.slice();
+      specs.forEach(sp => {
+        const i = pool.findIndex(c => c.device === sp.device);
+        const src = i >= 0 ? pool.splice(i, 1)[0] : o.story.chapters[0];
+        sp.query = src.query; if (src.query2) sp.query2 = src.query2; if (src.focus) sp.focus = src.focus;
+      });
+    }
+    const needOf = sp => (sp.device === 'ladder' && sp.items ? Math.max(1, Math.ceil(sp.items.length / 4)) : 1);
+    if (!lines.length && o.story) {
+      // a written story drops its least important chapters until it fits the song (hook and outro stay)
+      while (specs.length > 1 && specs.map(needOf).reduce((a, b) => a + b, 0) > nBars) {
+        let w = specs.length - 1;
+        specs.forEach((sp, i) => { if ((sp.prio ?? i) > (specs[w].prio ?? w)) w = i; });
+        specs.splice(w, 1);
+      }
+    }
+    const need = specs.map(needOf);
+    if (need.reduce((a, b) => a + b, 0) > nBars) {
+      const e = new Error('TOO_MANY_LINES ' + nBars); e.code = 'TOO_MANY_LINES'; throw e;
+    }
+    // spread the spare bars over the chapters (not the ladders, which take one beat per item)
+    const give = need.slice();
+    let spare = nBars - need.reduce((a, b) => a + b, 0), k = 0;
+    const flex = specs.map((sp, i) => i).filter(i => specs[i].device !== 'ladder');
+    while (spare > 0 && flex.length) { give[flex[k++ % flex.length]]++; spare--; }
+    if (spare > 0) give[give.length - 1] += spare;
+    const starts = [-Infinity, ...bars];                 // chapter boundaries on downbeats
+    let b = 0;
+    return specs.map((sp, i) => {
+      const ch = { ...sp, startQ: i === 0 ? -Infinity : starts[b], endQ: Infinity };
+      b += give[i];
+      ch.endQ = b < starts.length ? starts[b] : Infinity;
+      return ch;
+    });
+  }
+
+  function decorateStory(slots, cuts, chapters, lines, fps, endFrame, hitAt, written) {
+    const caps = [];
+    const chOf = (q) => chapters.find(c => q >= c.startQ && q < c.endQ) || chapters[chapters.length - 1];
+    let prev = null, idx = 0;
+    slots.forEach((sl, k) => {
+      const q = cuts[k].q, ch = chOf(q);
+      if (ch !== prev) { idx = 0; prev = ch; ch.firstSlot = k; }
+      sl.device = ch.device;
+      const first = idx === 0;
+      // the transition follows the song: a big hit flashes or whips, a soft beat melts (dissolve)
+      const h = hitAt(q);
+      const big = h >= 1.8, soft = h < 0.7;
+      sl.trans = k === 0 ? 'fadein' : 'cut';
+      if (k === 0) { /* fade in from black */ }
+      else if (ch.device === 'hook') sl.trans = big ? 'flash' : 'dissolve';
+      else if (ch.device === 'ladder') sl.trans = big && !first ? 'blur' : 'slide';
+      else if (ch.device === 'eyes') { sl.trans = first || big ? 'flash' : soft ? 'dissolve' : 'cut'; }
+      else if (ch.device === 'cards') sl.trans = first || big ? 'flash' : 'blur';
+      else if (ch.device === 'panels') sl.trans = big ? 'flash' : 'cut';
+      else if (ch.device === 'outro') sl.trans = big ? 'flash' : 'dissolve';
+      if (ch.query) {
+        sl.keyword = ch.query; sl.pinterest_query = pinterestQuery(ch.query); sl.pinterest_url = pinterestUrl(ch.query);
+        sl.cards.forEach(cd => { cd.keyword = ch.query; });
+      }
+      if (ch.device === 'eyes') {
+        const f = ch.focus || 'eyes';
+        sl.layout = f === 'face' ? 'full' : f; sl.zoom = f === 'face' ? [1.0, 1.2] : [1.0, 1.14];
+      }
+      if (ch.device === 'panels') { sl.layout = 'panels'; sl.second = { keyword: ch.query2 || sl.keyword }; }
+      if (sl.trans === 'dissolve' || sl.trans === 'slide') {
+        const pf = k > 0 ? slots[k - 1].frames : 0;
+        sl.trans_frames = Math.max(2, Math.min(sl.trans === 'slide' ? 5 : 6, Math.floor(pf / 2), Math.floor(sl.frames / 2)));
+        if (k === 0 || pf < 4) sl.trans = 'cut';
+      }
+      if (sl.trans === 'fadein' || sl.trans === 'flash') sl.trans_frames = Math.max(2, Math.min(7, sl.frames - 1));
+      if (k === slots.length - 1) sl.zoom = sl.zoom || [1.0, 1.1];
+      // captions: the chapter's line, the ladder's item for this beat, or the panel pair
+      if (ch.device === 'ladder' && ch.items) {
+        const item = ch.items[Math.min(idx, ch.items.length - 1)];
+        caps.push({ content: item, pos: 'low', start_frame: sl.start_frame, end_frame: sl.end_frame });
+      } else if (ch.device === 'panels' && ch.pair && ch.pair.length === 2) {
+        caps.push({ content: ch.pair[0], pos: 'panel_top', start_frame: sl.start_frame, end_frame: sl.end_frame });
+        caps.push({ content: ch.pair[1], pos: 'panel_bottom', start_frame: sl.start_frame, end_frame: sl.end_frame });
+      } else if (ch.line && first) {
+        const last = slots.reduce((e, s2, j) => (chOf(cuts[j].q) === ch ? s2.end_frame : e), sl.end_frame);
+        caps.push({ content: ch.line, pos: 'low', start_frame: sl.start_frame, end_frame: last });
+      }
+      idx++;
+    });
+    // merge consecutive identical captions (a ladder's last item held over several beats)
+    const out = [], lastByPos = {};
+    caps.forEach(c => {
+      const l = lastByPos[c.pos];
+      if (l && l.content === c.content && l.end_frame === c.start_frame) l.end_frame = c.end_frame;
+      else { const n = { ...c }; out.push(n); lastByPos[c.pos] = n; }
+    });
+    return lines.length || written ? out : [];
+  }
+
+  function decorateDissolve(slots, cuts, beats, fps, rand, hitAt) {
+    let bar = 0;
+    slots.forEach((sl, k) => {
+      if (k === 0) { sl.trans = 'fadein'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); return; }
+      const pf = slots[k - 1].frames;
+      if (cuts[k].kind === 'downbeat') bar++;
+      if (cuts[k].kind === 'downbeat' && bar % 2 === 0 && hitAt(cuts[k].q) >= 1.2) sl.trans = 'dip';
+      else if (pf >= 6 && sl.frames >= 6) sl.trans = 'dissolve';
+      else sl.trans = 'cut';
+      sl.trans_frames = sl.trans === 'dip' ? Math.max(2, Math.min(6, sl.frames - 1))
+        : Math.max(2, Math.min(7, Math.floor(pf / 2), Math.floor(sl.frames / 2)));
+    });
+    slots[slots.length - 1].zoom = [1.0, 1.12];
+  }
+
+  function decorateSplit(slots, cuts, beats, fps, P, pace, hitAt) {
+    // one GIF per bar (two bars with "slower cuts"); the beats inside it are punch-in jump cuts of the same clip.
+    // Between clips the song picks the transition: a big hit -> white flash or zoom-in, a normal downbeat -> a
+    // split-screen wipe (alternating sides), a soft one -> a whip (blur).
+    const wipes = ['split_v', 'split_h', 'split_v2'];
+    const bigs = ['flash', 'zoomin'];
+    let w = 0, bgi = 0;
+    let g = -1, leader = null, j = 0, bars = 0, c = 0;
+    slots.forEach((sl, k) => {
+      const down = cuts[k].kind === 'downbeat';
+      if (down) bars++;
+      const newGroup = k === 0 || (down && (pace !== 'slow' || bars % 2 === 1)) || (leader && sl.start_frame - leader.start_frame > 5 * fps);
+      if (newGroup) {
+        g++; leader = sl; j = 0;
+        sl.group = g;
+        const h = hitAt(cuts[k].q);
+        sl.trans = k === 0 ? 'zoomin' : h >= 1.8 ? bigs[bgi++ % 2] : h >= 0.7 ? wipes[w++ % 3] : 'blur';
+        const half = Math.round(P / 2 * fps);
+        sl.trans_frames = sl.trans === 'zoomin' ? Math.max(2, Math.min(14, sl.frames - 1))
+          : sl.trans.startsWith('split') ? Math.max(3, Math.min(half, sl.frames - 2))
+          : Math.max(2, Math.min(7, sl.frames - 1));
+        if (sl.trans.startsWith('split') && (slots[k - 1].frames < 4 || sl.frames < 6)) sl.trans = 'blur';
+      } else {
+        j++;
+        sl.group = g; sl.jump = j;
+        sl.trans = 'cut';
+        // punch in / out on every beat; harder on a strong beat
+        const z = hitAt(cuts[k].q) >= 1.3 ? 1.16 : 1.08;
+        sl.zoom = j % 2 ? [z, z + 0.02] : [1.0, 1.02];
+      }
+    });
+  }
+
   /**
    * buildPlan({ analysis, type, keywords, fps=30, targetSeconds, fadeSeconds=2, text, textStyle='normal', seed=1 })
    * Returns a plan whose slots tile the timeline with no gaps. Every slot boundary and every card
@@ -265,7 +473,8 @@
     const base = EDIT_TYPES[type];
     const T = overlayMode === 'none' ? { ...base, intro: false, midCards: false }
       : overlayMode === 'heavy' ? { ...base, intro: true, midCards: true, everyBar: true } : base;
-    const { clean, rejected } = validateKeywords(o.keywords || []);
+    const storyKws = o.story && o.story.chapters ? [...new Set(o.story.chapters.flatMap(c => [c.query, c.query2]).filter(Boolean))] : null;
+    const { clean, rejected } = validateKeywords(storyKws && type === 'genetics' ? storyKws : (o.keywords || []));
     if (!clean.length) throw new Error('No valid keywords. Allowed: ' + KEYWORDS.join(', '));
     const beats = analysis.beats, halves = analysis.halfBeats, P = analysis.period;
     if (beats.length < 4) throw new Error('Track too short or no beat found');
@@ -295,14 +504,28 @@
     // unit in quarter beats
     const autoQ = P <= 0.56 ? 4 : 2;
     // every beat is hit: a clip never spans more than one beat (except the 2-beat card moment, whose cards land on the beats)
-    const unitQ = T.unit === 'fast' ? Math.max(1, autoQ / 2) : T.unit === 'slow' ? 4 : autoQ;
+    let unitQ = T.unit === 'fast' ? Math.max(1, autoQ / 2) : T.unit === 'slow' || T.unit === 'beat' ? 4 : autoQ;
+    if (o.pace === 'fast') unitQ = Math.max(1, unitQ / 2);          // notes: "faster cuts" on the new styles
+    const burstOn = T.burst && o.pace !== 'slow';                    // notes: "slower cuts" = no extra half-beat cuts
     const cardQ = P / 2 <= 0.3 ? 2 : 1;                      // card cadence: ~0.19-0.3 s like ref #1
     const downIdx = beats.findIndex(b => b.downbeat);
     const isPhraseStart = (i) => beats[i] && beats[i].downbeat && (i - downIdx) % 16 === 0;
     const isFlurryBeat = (i) => isPhraseStart(i + 1) || isPhraseStart(i + 2);
 
     const rand = rng(seed);
-    const events = [];                                        // {q, t, kind, role}
+
+    // ---- the song's hits. Overlays follow the music (user rule 2026-12-14): a card only appears on a beat or half
+    // beat where THIS song has a real hit, judged against the song's own median beat strength, never on a fixed grid.
+    const medS = median(beats.map(b => b.strength)) || 1;
+    const hitAt = (q) => {
+      if (q % 4 === 0) return beats[q / 4] ? beats[q / 4].strength / medS : 0;
+      if (q % 2 === 0) { const h = halves[(q - 2) / 4]; return h ? h.strength / medS : 0; }
+      return 0;
+    };
+    const heavy = overlayMode === 'heavy';
+    const CARD_HIT = heavy ? 0.7 : 0.8;          // a hit strong enough to carry a card
+    const ACCENT = heavy ? 1.2 : 1.35;           // an accent: a bar worth a card moment
+    const BIG = 1.8;                             // a big isolated hit: a single card pop
 
     // ---- 1) intro: base clip + card stack (ref #1)
     let bodyStartQ = 0, introCards = [], introClearQ = null;
@@ -314,8 +537,12 @@
         bodyStartQ = 4 * e;
         introClearQ = 4 * (e - 1) + (P > 0.6 ? 2 : 0);       // base alone for the last beat (half beat if slow)
         let q0 = 0;
-        while (frameOf(tAt(q0)) < minFrames) q0 += cardQ;    // base alone until the first beat / card step (>= 4 frames)
-        for (let q = q0; q < introClearQ; q += cardQ) introCards.push(q);
+        while (frameOf(tAt(q0)) < minFrames) q0 += 2;        // base alone until the first beat / half beat (>= 4 frames)
+        // a card on every beat (every beat is hit) and on every half beat where the song hits
+        for (let q = q0; q < introClearQ; q += 2) if (q % 4 === 0 || hitAt(q) >= CARD_HIT) introCards.push(q);
+        if (introCards.filter(q => q % 4 !== 0 || hitAt(q) >= CARD_HIT).length < 2) {   // no hits to stack on: no intro
+          bodyStartQ = 0; introCards = []; introClearQ = null;
+        }
       }
     }
 
@@ -327,27 +554,56 @@
     } else bodyCuts.push(bodyStartQ);
     // card moments: a 2-beat base clip with cards stacked on it on the half beats (ref #1 mid-song moment)
     const cardMoments = new Set();
-    if (T.everyBar) {
-      // heavy overlays: a card moment on every bar (each downbeat in the body with 2 beats left)
-      beats.forEach((b, i) => { if (b.downbeat && 4 * i >= bodyStartQ && b.t + 2 * P < lastCutT) cardMoments.add(4 * i); });
-    } else if (T.midCards) {
-      // the downbeat nearest 55% of the song, inside the body
-      const want = audioStart + 0.55 * target;
-      let best = -1;
-      beats.forEach((b, i) => { if (b.downbeat && 4 * i > bodyStartQ + 8 && b.t + 2 * P < lastCutT && (best < 0 || Math.abs(b.t - want) < Math.abs(beats[best].t - want))) best = i; });
-      if (best >= 0) cardMoments.add(4 * best);
+    // pops: a single card over the face on a big isolated hit; the base clip starts on the beat before and holds 2 beats
+    const pops = new Set();
+    // genetics chapters (story edit): which device runs where
+    let chapters = null;
+    if (T.style === 'genetics') {
+      chapters = storyChapters(o, beats, bodyStartQ, lastCutT, P, overlayCards);
+      chapters.forEach(ch => {
+        if (ch.device !== 'cards') return;
+        for (let i = ch.startQ / 4; i < ch.endQ / 4; i++) {
+          if (beats[i] && beats[i].downbeat && 4 * i >= ch.startQ && 4 * i + 8 <= ch.endQ && beats[i].t + 2 * P < lastCutT) cardMoments.add(4 * i);
+        }
+      });
+    } else {
+      // a card moment needs an accent on its downbeat and at least one more hit inside its 2 beats
+      const qualifies = (i) => beats[i].downbeat && 4 * i >= bodyStartQ && beats[i].t + 2 * P < lastCutT
+        && hitAt(4 * i) >= ACCENT && [2, 4, 6].some(d => hitAt(4 * i + d) >= CARD_HIT);
+      const good = beats.map((b, i) => i).filter(qualifies);
+      if (T.everyBar) {
+        good.forEach(i => cardMoments.add(4 * i));                       // heavy: every bar where the song hits
+      } else if (T.midCards && good.length) {
+        // the qualifying bar nearest 55% of the song
+        const want = audioStart + 0.55 * target;
+        const best = good.reduce((a, i) => (Math.abs(beats[i].t - want) < Math.abs(beats[a].t - want) ? i : a), good[0]);
+        cardMoments.add(4 * best);
+      }
+      if (T.everyBar || T.midCards) {
+        // pops on big hits that fall on an off beat (not a downbeat) and outside any moment
+        const inMoment = (q) => [...cardMoments].some(m => q >= m && q < m + 8);
+        let n = 0;
+        beats.forEach((b, i) => {
+          const q = 4 * i;
+          if (b.downbeat || hitAt(q) < BIG || q - 4 < bodyStartQ || b.t + P >= lastCutT) return;
+          if (inMoment(q) || inMoment(q - 4) || inMoment(q + 3) || pops.has(q - 4) || pops.has(q + 4) || pops.has(q - 8)) return;
+          if (!T.everyBar && n >= 2) return;
+          if (beats[i - 1] && beats[i - 1].downbeat && cardMoments.has(q - 4)) return;
+          pops.add(q - 4); n++;
+        });
+      }
     }
-    const nextMoment = (q) => { let m = null; for (const c of cardMoments) if (c > q && (m === null || c < m)) m = c; return m; };
+    const nextMoment = (q) => { let m = null; for (const c of [...cardMoments, ...pops]) if (c > q && (m === null || c < m)) m = c; return m; };
     let q = bodyCuts[0];
     while (true) {
       const i = Math.floor(q / 4);
       let step = unitQ;
-      if (cardMoments.has(q)) step = 8;                       // card moment: 2 beats
+      if (cardMoments.has(q) || pops.has(q)) step = 8;        // card moment / pop: 2 beats
       else if (T.flurry && isFlurryBeat(i)) step = Math.max(1, unitQ / 2);
       // never step over a card moment
       const nm = nextMoment(q);
       if (nm != null && q + step > nm) step = nm - q;
-      if (T.burst && unitQ === 4 && step === 4 && q % 4 === 0 && halves[i] && halves[i].hit && !(beats[i] && beats[i].downbeat)) {
+      if (burstOn && unitQ === 4 && step === 4 && q % 4 === 0 && halves[i] && halves[i].hit && !(beats[i] && beats[i].downbeat)) {
         if (tAt(q + 2) < lastCutT) bodyCuts.push(q + 2);
       }
       q += step;
@@ -399,9 +655,12 @@
         start_frame: frameOf(t),
         end_frame: endQframe,
         angle: +(sign * (4 + rand() * 9)).toFixed(1),          // tilted 4-13 degrees, alternating
-        dx: +((rand() - 0.5) * 0.16).toFixed(3),              // offset, fraction of the square
-        dy: +((rand() - 0.5) * 0.10 - 0.04).toFixed(3),
-        scale: +(0.66 + rand() * 0.08).toFixed(3),            // card width, fraction of the square
+        // position varies, but the card always sits over the person's face: the base clip is cropped with the face at
+        // the square's centre (x 0.5, y ~0.54) and a card's half width is >= 0.31, so the face stays under the card
+        dx: +((rand() - 0.5) * 0.22).toFixed(3),              // offset, fraction of the square (+-0.11)
+        dy: +((rand() - 0.5) * 0.12 - 0.03).toFixed(3),       // card centre y 0.36-0.48
+        scale: +(0.62 + rand() * 0.12).toFixed(3),            // card width, fraction of the square
+        hit: +hitAt(cq).toFixed(2),                           // the song's hit strength where the card lands
       };
     };
     const slots = cuts.map((c, k) => {
@@ -426,15 +685,44 @@
         }
         slot.intro_clear_frame = clearF;
       } else if (cardMoments.has(c.q)) {
+        // the middle beat always gets a card (every beat is hit); the half beats only where the song hits
         let last = startFrame;
-        for (let cq = c.q + 2; cq < c.q + 8 && slot.cards.length < 3; cq += 2) {   // a card every half beat
+        for (let cq = c.q + 2; cq < c.q + 8 && slot.cards.length < 3; cq += 2) {
+          if (cq !== c.q + 4 && hitAt(cq) < CARD_HIT) continue;
           const f = frameOf(tAt(cq));
           if (f - last < minFrames || nextFrame - f < minFrames) continue;
-          slot.cards.push(makeCard(cq, nextFrame)); last = f;
+          const card = makeCard(cq, nextFrame);
+          if (T.style === 'genetics' && slot.cards.length % 2 === 0) { card.mode = 'eyestrip'; card.scale = +(card.scale + 0.12).toFixed(3); }
+          slot.cards.push(card); last = f;
         }
+        slot.overlay = 'stack';
+      } else if (pops.has(c.q)) {
+        const f = frameOf(tAt(c.q + 4));
+        if (f - startFrame >= minFrames && nextFrame - f >= minFrames) slot.cards.push(makeCard(c.q + 4, nextFrame));
+        slot.overlay = 'pop';
       }
       return slot;
     });
+
+    // ---- per-slot transitions and layouts (overlay family + the new styles)
+    let captions = null;
+    const capLines = o.text && String(o.text).trim() ? String(o.text).replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean) : [];
+    if (T.transition === 'blur') {
+      // overlay family: hard hits whip in (motion blur); soft beats melt in (ghost double exposure), like the overlay
+      // inspiration edits. Decided per cut from the customer's song.
+      slots.forEach((sl, k) => {
+        if (k === 0) return;
+        const q = cuts[k].q;
+        const soft = hitAt(q) > 0 && hitAt(q) < 0.6 && sl.frames >= 8 && slots[k - 1].frames >= 8 && !sl.cards.length;
+        if (soft) { sl.trans = 'dissolve'; sl.trans_frames = Math.min(5, Math.floor(slots[k - 1].frames / 2), Math.floor(sl.frames / 2)); }
+      });
+    } else if (T.style === 'dissolve') {
+      decorateDissolve(slots, cuts, beats, fps, rand, hitAt);
+    } else if (T.style === 'split') {
+      decorateSplit(slots, cuts, beats, fps, P, o.pace, hitAt);
+    } else if (T.style === 'genetics') {
+      captions = decorateStory(slots, cuts, chapters, capLines, fps, endFrame, hitAt, !!(o.story && o.story.chapters));
+    }
 
     // timing QA: every boundary and card start vs its beat-grid time (first boundary is the video start)
     const errs = [];
@@ -446,9 +734,16 @@
     slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); });
     const beatFrames = beats.filter(b => frameOf(b.t) >= minFrames && b.t < lastCutT).map(b => frameOf(b.t));
     const missed = beatFrames.filter(f => !hitFrames.has(f));
-    const text = o.text && String(o.text).trim()
+    // genetics: each line of the customer's text is a chapter caption (plan.captions); other styles: one text block
+    const text = !captions && o.text && String(o.text).trim()
       ? { content: String(o.text).replace(/\r/g, '').trim(), style: textStyle, start_frame: 0, end_frame: endFrame }
       : null;
+    if (captions) captions.forEach(c => { c.style = textStyle; });
+    // GIFs needed for no repeats: a split-style group (jump cuts) or a panel pair counts as its clips
+    const gifsNeeded = slots.reduce((n, sl) => n + (sl.jump ? 0 : 1) + (sl.second ? 1 : 0) + sl.cards.length, 0);
+    const gifsByKw = {};
+    const addKw = (k) => { gifsByKw[k] = (gifsByKw[k] || 0) + 1; };
+    slots.forEach(sl => { if (!sl.jump) addKw(sl.keyword); if (sl.second) addKw(sl.second.keyword); sl.cards.forEach(c => addKw(c.keyword)); });
     return {
       version: 2,
       edit_type: type,
@@ -462,12 +757,18 @@
       transition: T.transition,
       end_fade_s: 0.4,
       text,
+      captions: captions || undefined,
+      chapters: chapters ? chapters.map(c => ({ device: c.device, line: c.line, start_s: c.startQ > 0 ? +(Math.max(0, tAt(c.startQ) - audioStart)).toFixed(2) : 0 })) : undefined,
+      gifs_needed: gifsNeeded,
+      gifs_by_keyword: gifsByKw,
+      kw_fallback: (o.story && o.story.fallback) || {},
+      story: o.story ? { request: o.story.request, source: o.story.source, topic: o.story.topic } : null,
       total_frames: endFrame,
       cut_count: slots.length - 1,
       overlay_cards: overlayCards,
       overlays: overlayMode,
       card_count: cardCount,
-      clip_count: slots.length + cardCount,
+      clip_count: slots.length + cardCount + slots.filter(sl => sl.second).length,
       avg_clip_s: +(target / slots.length).toFixed(3),
       max_cut_error_ms: +Math.max(0, ...errs).toFixed(2),
       beats_in_video: beatFrames.length,
@@ -483,6 +784,6 @@
     };
   }
 
-  const api = { KEYWORDS, CATEGORY_POOLS, KEYWORD_GROUP, EDIT_TYPES, TEXT_STYLES, SHOTS, analyzeAudio, buildPlan, validateKeywords, pinterestUrl, pinterestQuery };
+  const api = { STYLES, KEYWORDS, CATEGORY_POOLS, KEYWORD_GROUP, EDIT_TYPES, TEXT_STYLES, SHOTS, analyzeAudio, buildPlan, validateKeywords, pinterestUrl, pinterestQuery };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LooksEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
