@@ -32,8 +32,9 @@ def gather(kw, count, work, minutes):
     print(f'   "{kw}" ({count} needed):', flush=True)
     # own process: the face + text detectors it loads are freed before the render starts
     dest = os.path.join(work, slug(kw))
-    # a few spares: a GIF can pass vetting and still be too short for its shot (a whole Split bar, a close-up)
-    want = count + max(3, count // 4)
+    # no tight cap: keep plenty of spares (at least double), a GIF can pass vetting and still be too short for its
+    # shot (a whole Split bar, a close-up), and more GIFs means more choice for every shot
+    want = max(count * 2, count + 8)
     run = lambda scan, mins: subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
                                              '--dest', dest, '--count', str(want), '--scan', scan, '--minutes', str(mins)])
     have = lambda: len([f for f in os.listdir(dest) if f.endswith('.gif')]) if os.path.isdir(dest) else 0
