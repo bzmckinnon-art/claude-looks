@@ -430,16 +430,25 @@
     //  - every other beat: a hard cut.
     // 1) the slow zoom-in: merge the opening clips until the landing beat
     const minZoom = Math.round(0.5 * fps);
+    if (slots[0].cards.length || cuts[0].kind === 'intro') {
+      // a card-stack intro (lots of overlays) opens the edit: the zoom-in grows only until its first card, nothing merges
+      const first = slots[0].cards.length ? slots[0].cards[0].start_frame : slots[0].frames;
+      slots[0].trans = 'zoomin'; slots[0].trans_frames = Math.max(2, Math.min(minZoom, first - 1, slots[0].frames - 1));
+      slots.forEach((sl, k) => { delete sl.zoom; delete sl.group; delete sl.jump; if (k) { sl.trans = 'cut'; sl.trans_frames = 0; } });
+      return accents(slots, cuts, fps, P, hitAt);
+    }
     let land = 1;
-    while (land < slots.length - 2 && slots[land].start_frame < minZoom) land++;
+    while (land < slots.length - 2 && slots[land].start_frame < minZoom && !slots[land].cards.length) land++;
     if (land > 1) {
       const covered = slots.slice(1, land).map(sl => sl.start_frame);
       slots.splice(1, land - 1); cuts.splice(1, land - 1);
+      slots[0].end_frame = slots[1].start_frame; slots[0].frames = slots[0].end_frame - slots[0].start_frame;
+      slots[0].dur_s = +(slots[0].frames / fps).toFixed(4);
       slots[0].covered_frames = covered;       // beats inside the zoom (QA: the zoom's growth hits them)
     }
     // the zoomed clip holds one beat after landing: drop the cut on the landing beat, keep the landing as a hit
     const z = slots[0];
-    if (slots.length > 3) {
+    if (slots.length > 3 && !slots[1].cards.length) {
       z.zoom_land_frame = slots[1].start_frame;
       z.trans_frames = slots[1].start_frame;   // grows from frame 0 and is full size exactly on the landing beat
       z.end_frame = slots[1].end_frame; z.frames = z.end_frame - z.start_frame;
@@ -448,6 +457,10 @@
     } else z.trans_frames = Math.max(2, z.frames - 1);
     z.trans = 'zoomin';
     slots.forEach((sl, k) => { sl.slot = k + 1; delete sl.zoom; delete sl.group; delete sl.jump; if (k) { sl.trans = 'cut'; sl.trans_frames = 0; } });
+    accents(slots, cuts, fps, P, hitAt);
+  }
+
+  function accents(slots, cuts, fps, P, hitAt) {
     // 2) the strongest moments, spread out
     const pick = (cands, max, gapBeats, taken) => {
       const out = [];
