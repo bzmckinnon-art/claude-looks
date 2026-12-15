@@ -14,7 +14,7 @@ Every frame is composited here and piped to ffmpeg:
   cards  ref #1 overlay: tilted face cards stacked over the base on half/quarter beats
   blur   first frame of every new clip / card is motion-blurred (whip-in), when plan.transition == 'blur'
   text   the customer's text in the chosen style (TEXT_STYLES), if any
-  end    short fade to black over the last plan.end_fade_s
+  end    no picture fade (plan.end_fade_s is 0): only the song fades out, over audio.fade_out_s (2 s)
 Each slot / card starts on exactly the frame the planner put on the beat.
 """
 import argparse, json, os, re, subprocess, sys

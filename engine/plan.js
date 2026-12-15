@@ -23,8 +23,10 @@ const samples = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 
 // --bpm N: the song's tempo is known (the customer wrote it, or it was measured): the beat grid is searched only
 // around it (N +- 3), so an accent pattern can never be taken for the beat. Without it: the engine finds the tempo.
-const analysis = args.bpm ? E.analyzeAudio(samples, sr, { minBpm: +args.bpm - 3, maxBpm: +args.bpm + 3, preferLo: 0, preferHi: 999 })
+const analysisRaw = args.bpm ? E.analyzeAudio(samples, sr, { minBpm: +args.bpm - 3, maxBpm: +args.bpm + 3, preferLo: 0, preferHi: 999 })
   : E.analyzeAudio(samples, sr);
+// the song's real drum hits: in hit mode (Overlay / Basic) every strong one gets a cut or a card
+const analysis = { ...analysisRaw, hits: E.detectHits(samples, sr) };
 if (args.bars) {   // how many one-bar story chapters this song has room for (story.py writes to fit)
   const bars = analysis.beats.filter(b => b.downbeat && b.t < analysis.duration - 2).length + 1;
   console.log(JSON.stringify({ bars, bpm: +(60 / analysis.period).toFixed(1), duration_s: +analysis.duration.toFixed(2) }));
@@ -58,5 +60,7 @@ if (plan.rejected_keywords.length) console.error('Rejected (not in niche list):'
 const out = args.out || `plans/plan_${plan.edit_type}_${Date.now()}.json`;
 fs.writeFileSync(out, JSON.stringify(plan, null, 2));
 console.log(`${out}: ${plan.bpm} BPM, ${plan.slots.length} clips + ${plan.card_count} cards (avg ${plan.avg_clip_s}s/clip), ${plan.cut_count} cuts, ` +
-  `${plan.audio.duration_s}s @ ${plan.fps}fps, max cut error ${plan.max_cut_error_ms} ms, beats hit ${plan.beats_hit}/${plan.beats_in_video}`);
+  `${plan.audio.duration_s}s @ ${plan.fps}fps, max cut error ${plan.max_cut_error_ms} ms, beats hit ${plan.beats_hit}/${plan.beats_in_video}` +
+  (plan.hits_in_video ? `, drum hits hit ${plan.hits_hit}/${plan.hits_in_video}` : ''));
 if (plan.beats_hit !== plan.beats_in_video) { console.error('beats not hit at frames ' + plan.beats_missed_frames.join(',')); process.exit(3); }
+if (plan.hits_hit !== plan.hits_in_video) { console.error('drum hits not hit at frames ' + plan.hits_missed_frames.join(',')); process.exit(3); }

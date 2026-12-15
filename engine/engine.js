@@ -171,6 +171,67 @@
     return { env: out, rms };
   }
 
+  /**
+   * detectHits(x, sr) -> [{ t, strength }]: the song's actual drum hits (onsets), found like a standard onset
+   * detector: log-power spectral flux on 93 ms windows (11.6 ms hop, max-filtered across frequency so vibrato
+   * doesn't count), normalised, then peak picking against the local average. strength is relative to the median hit.
+   * "Hit every beat" means every one of these strong hits gets a cut or a card (user, 2026-12-15).
+   */
+  let HIT_DELTA = 0.07;
+  function detectHits(x, sr, delta0) {
+    const HD = delta0 == null ? HIT_DELTA : delta0;
+    const ds = Math.max(1, Math.floor(sr / 11025)), srd = sr / ds;
+    const y = new Float32Array(Math.floor(x.length / ds));
+    for (let i = 0; i < y.length; i++) { let s = 0; for (let j = 0; j < ds; j++) s += x[i * ds + j]; y[i] = s / ds; }
+    const win = 1024, hop = 128, half = win / 2, fr = srd / hop;
+    const frames = Math.max(1, Math.floor((y.length - win) / hop) + 1);
+    const hann = new Float32Array(win);
+    for (let i = 0; i < win; i++) hann[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / win);
+    const re = new Float64Array(win), im = new Float64Array(win);
+    let prev = null;
+    const env = new Float32Array(frames);
+    for (let f = 0; f < frames; f++) {
+      const o = f * hop;
+      for (let i = 0; i < win; i++) { re[i] = (y[o + i] || 0) * hann[i]; im[i] = 0; }
+      fftMag(re, im);
+      const cur = new Float32Array(half);
+      for (let k = 1; k < half; k++) cur[k] = 10 * Math.log10(1e-10 + re[k] * re[k] + im[k] * im[k]);
+      let top = -1e9; for (let k = 1; k < half; k++) if (cur[k] > top) top = cur[k];
+      for (let k = 1; k < half; k++) cur[k] = Math.max(cur[k], top - 80);   // 80 dB floor
+      if (prev) {
+        let flux = 0;
+        for (let k = 2; k < half - 1; k++) {
+          const ref = Math.max(prev[k - 1], prev[k], prev[k + 1]);        // max filter across frequency
+          const d = cur[k] - ref; if (d > 0) flux += d;
+        }
+        env[f] = flux / half;
+      }
+      prev = cur;
+    }
+    // scale by a high percentile, not the maximum: the jump from silence into the song (or one huge hit) must not
+    // squash every other hit under the threshold
+    env[0] = 0;
+    for (let f = 0; f < Math.min(frames, Math.round(0.15 * fr)); f++) env[f] = 0;   // the song starting is not a hit
+    const sorted = Array.from(env).sort((a, b) => a - b);
+    const mn = sorted[0], top = sorted[Math.floor(0.99 * (sorted.length - 1))] || 1;
+    for (let f = 0; f < frames; f++) env[f] = top > mn ? Math.min(2, (env[f] - mn) / (top - mn)) : 0;
+    const preMax = Math.round(0.03 * fr), avgW = Math.round(0.1 * fr), wait = Math.round(0.03 * fr), delta = HD;
+    const peaks = [];
+    let lastP = -Infinity;
+    for (let f = 1; f < frames - 1; f++) {
+      let isMax = env[f] >= env[f + 1];
+      for (let j = Math.max(0, f - preMax); j < f && isMax; j++) if (env[j] > env[f]) isMax = false;
+      if (!isMax) continue;
+      let s = 0, c = 0;
+      for (let j = Math.max(0, f - avgW); j <= Math.min(frames - 1, f + avgW); j++) { s += env[j]; c++; }
+      if (env[f] < s / c + delta || f - lastP <= wait) continue;
+      peaks.push(f); lastP = f;
+    }
+    const lag = (win / 2) / srd;
+    const st = peaks.map(f => env[f]).sort((a, b) => a - b), med = st.length ? st[Math.floor(st.length / 2)] : 1;
+    return peaks.map(f => ({ t: +(f / fr + lag).toFixed(4), strength: +(env[f] / (med || 1)).toFixed(3) }));
+  }
+
   const envAt = (env, t, fr) => { const i = Math.round(t * fr); return i >= 0 && i < env.length ? env[i] : 0; };
 
   /**
@@ -228,8 +289,14 @@
       for (let i = c - w; i <= c + w; i++) if (i >= 0 && i < env.length && env[i] > bv) { bv = env[i]; bi = i; }
       return { t: bi / fr + lag, strength: bv };
     };
-    const beats = [], halfBeats = [];
+    const beats = [], halfBeats = [], quarterBeats = [];
     for (let t = best.phase; t < duration - 0.05; t += P) {
+      // 16th-note positions (between beat and half, half and next beat), snapped to the song's transients like the
+      // beats: songs put hits there too (hi-hat rolls, syncopated kicks), and every strong hit gets a cut
+      for (const f of [0.25, 0.75]) {
+        if (t + f * P < duration - 0.05) { const u = snap(t + f * P); quarterBeats.push({ t: +u.t.toFixed(4), strength: u.strength }); }
+        else quarterBeats.push(null);
+      }
       const b = snap(t);
       const i0 = Math.round(t * fr), i1 = Math.min(rms.length, Math.round((t + P) * fr));
       let e = 0; for (let i = i0; i < i1; i++) e += rms[i]; e /= Math.max(1, i1 - i0);
@@ -247,7 +314,7 @@
     beats.forEach(b => { b.strong = b.strength >= med; });
     const hmed = median(halfBeats.map(h => h.strength));
     halfBeats.forEach(h => { h.hit = h.strength >= 1.35 * hmed && h.strength >= 0.6 * med; });
-    return { bpm: +best.bpm.toFixed(2), period: P, beats, halfBeats, duration };
+    return { bpm: +best.bpm.toFixed(2), period: P, beats, halfBeats, quarterBeats, duration };
   }
 
   function median(a) { const s = [...a].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : 0; }
@@ -521,13 +588,52 @@
     // track's transients; quarters sit midway between them)
     const beatT = (i) => (i < beats.length ? beats[i].t : beats[beats.length - 1].t + (i - beats.length + 1) * P);
     const halfT = (i) => (halves[i] ? halves[i].t : beatT(i) + P / 2);
-    const tAt = (q) => {
+    const quarters = analysis.quarterBeats || [];
+    const tGrid = (q) => {
       const i = Math.floor(q / 4), k = q - 4 * i;
       if (k === 0) return beatT(i);
       if (k === 2) return halfT(i);
-      return k === 1 ? (beatT(i) + halfT(i)) / 2 : (halfT(i) + beatT(i + 1)) / 2;
+      const qb = quarters[2 * i + (k === 1 ? 0 : 1)];
+      const mid = k === 1 ? (beatT(i) + halfT(i)) / 2 : (halfT(i) + beatT(i + 1)) / 2;
+      return qb && Math.abs(qb.t - mid) < P / 8 ? qb.t : mid;
     };
+    // ---- the song's real drum hits (analysis.hits, engine detectHits). Hit mode (Overlay family + Basic, user
+    // 2026-12-15 "you missed half the beats"): every strong hit gets a cut or a card, exactly on the hit. Each hit is
+    // put on its nearest 16th-note position of the beat grid (within 60 ms), and that position takes the hit's time.
+    // every style, every song the customer brings (user rule 2026-12-15: "make the beats a rule")
+    const hitMode = !!(analysis.hits && analysis.hits.length);
+    const HIT_MIN = 0;                                       // EVERY hit the song has, weak ones too (user 2026-12-15: "hit every single beat even the weak beats")
+    const REQ = new Map();                                   // q -> hit strength
+    const hitTime = new Map();                               // q -> the hit's exact time
+    let hitsOffGrid = 0;
+    if (hitMode) {
+      const endTq = endT - 4 / fps;
+      const qOf = (t) => {                                   // nearest 16th position to time t
+        let i = 0; while (i + 1 < beats.length && beats[i + 1].t <= t) i++;
+        let bq = null, bd = Infinity;
+        for (let q = 4 * Math.max(0, i - 1); q <= 4 * (i + 2); q++) { const d = Math.abs(tGrid(q) - t); if (d < bd) { bd = d; bq = q; } }
+        return bd <= 0.06 ? bq : null;
+      };
+      for (const h of analysis.hits) {
+        if (h.strength < HIT_MIN || h.t - audioStart < minFrames / fps || h.t >= endTq) continue;
+        const q = qOf(h.t);
+        if (q === null) { hitsOffGrid++; continue; }
+        if (!REQ.has(q) || REQ.get(q) < h.strength) { REQ.set(q, h.strength); hitTime.set(q, h.t); }
+      }
+    }
+    const tAt = (q) => (hitTime.has(q) ? hitTime.get(q) : tGrid(q));
     const kindAt = (q) => (q % 4 === 0 ? (beats[q / 4] && beats[q / 4].downbeat ? 'downbeat' : 'beat') : q % 2 === 0 ? 'half' : 'quarter');
+    if (hitMode) {   // hits closer than the shortest clip (a flam, a roll) count as one: the stronger stays
+      const qs = [...REQ.keys()].sort((a, b) => a - b);
+      let prev = null;
+      for (const q of qs) {
+        if (prev !== null && frameOf(tAt(q)) - frameOf(tAt(prev)) < minFrames) {
+          if (REQ.get(q) > REQ.get(prev)) { REQ.delete(prev); hitTime.delete(prev); prev = q; } else { REQ.delete(q); hitTime.delete(q); }
+          continue;
+        }
+        prev = q;
+      }
+    }
     const lastCutT = endT - 4 / fps;                         // every beat gets a cut, unless it is in the last 4 frames
 
     // unit in quarter beats
@@ -641,7 +747,56 @@
     // ---- stacks: runs of best beats. stacks: base cut q -> { cards: [q...], end: q where normal cuts resume }
     const stacks = new Map();
     let pickupStack = null;   // a run on the song's first beat: the pickup clip (before beat 1) is its base
-    if (useStacks) {
+    if (useStacks && hitMode) {
+      // stacks on runs of the song's BEST hits (top quarter of its strong hits): consecutive hits, each a best one, no
+      // more than a beat apart. The clip behind starts on the cut just before the run and holds; a card on each hit.
+      cardMoments.clear(); pops.clear();
+      const qs = [...REQ.keys()].sort((a, b) => a - b);
+      const st = qs.map(q => REQ.get(q)).sort((a, b) => a - b);
+      const BEST = Math.max(1.0, st.length ? st[Math.floor(0.75 * (st.length - 1))] : 1);
+      const pickupOk = !startOnFirstBeat && frameOf(beats[0].t) >= minFrames;
+      let prevEnd = -Infinity;
+      for (let k = 0; k < qs.length; k++) {
+        if (REQ.get(qs[k]) < BEST) continue;
+        // the stretch where the song's best hits come close together (<= 1 beat between best hits): every hit inside
+        // it gets a card (so none is missed) and the stack ends when the best hits stop (user: "until those best beats
+        // finish"); at least 2 best hits and MIN_STACK cards, at most MAX_STACK
+        let j = k, lastBest = k;
+        for (let m = k + 1; m < qs.length && m - k < MAX_STACK; m++) {
+          if (qs[m] - qs[lastBest] > 4) break;
+          if (REQ.get(qs[m]) >= BEST) { lastBest = m; j = m; }
+        }
+        let run = qs.slice(k, j + 1);
+        const nBest = run.filter(q => REQ.get(q) >= BEST).length;
+        // every beat inside the stack gets a card too, even one with no drum hit (every single beat is hit)
+        // (a beat card closer than the shortest clip to a hit or another card is left out: the hit stays)
+        for (let b = Math.ceil(run[0] / 4) * 4; b < run[run.length - 1]; b += 4) {
+          if (run.includes(b)) continue;
+          if (run.some(h => Math.abs(frameOf(tAt(h)) - frameOf(tAt(b))) < minFrames)) continue;
+          run.push(b);
+        }
+        run.sort((a, b) => a - b);
+        if (run.length > MAX_STACK) { run = run.slice(0, MAX_STACK); j = qs.indexOf([...run].reverse().find(q => REQ.has(q))); }
+        if (run.length < MIN_STACK || nBest < 2) { k = j; continue; }
+        // base: the latest cut position before the run (the previous hit or beat), at least minFrames before it
+        const first = run[0];
+        let base = null;
+        for (let b = first - 1; b >= Math.max(prevEnd, first - 8, 0); b--) {
+          if ((b % 4 === 0 || REQ.has(b)) && frameOf(tAt(first)) - frameOf(tAt(b)) >= minFrames && frameOf(tAt(b)) >= 0) { base = b; break; }
+        }
+        if (base === null && first < 8 && pickupOk && prevEnd < 0 && frameOf(tAt(first)) >= minFrames) base = -1;
+        if (base === null) { k = j; continue; }
+        // end: the next hit or beat after the run, where normal cuts resume
+        const last = run[run.length - 1];
+        let end = last + 1;
+        while (!(end % 4 === 0 || REQ.has(end))) end++;
+        if (base === -1) pickupStack = { cards: run, end };
+        else stacks.set(base, { cards: run, end });
+        prevEnd = end;
+        k = j;
+      }
+      if (pickupStack) bodyCuts[0] = pickupStack.end;
+    } else if (useStacks) {
       cardMoments.clear(); pops.clear();
       const best = (q) => hitAt(q) >= CARD_HIT;
       const pickupOk = !startOnFirstBeat && frameOf(beats[0].t) >= minFrames;
@@ -690,6 +845,21 @@
       bodyCuts.push(q);
     }
 
+    if (hitMode) {
+      // hit mode: a cut on every beat AND on every strong hit; nothing inside a stack (its cards take those hits)
+      const holds = [...stacks].map(([b, st]) => [b, st.end]);
+      if (pickupStack) holds.push([-1, pickupStack.end]);
+      const held = (q) => holds.some(([b, e]) => q > b && q < e);
+      const set = new Set();
+      const q0 = pickupStack ? pickupStack.end : 0;
+      for (let q = 0; tAt(q) < lastCutT; q += 4) if (q >= q0 && !held(q)) set.add(q);
+      for (const q of REQ.keys()) if (q >= q0 && tAt(q) < lastCutT && !held(q)) set.add(q);
+      for (const [b, st] of stacks) { set.add(b); if (tAt(st.end) < lastCutT) set.add(st.end); }
+      if (pickupStack && tAt(pickupStack.end) < lastCutT) set.add(pickupStack.end);
+      bodyCuts.length = 0;
+      bodyCuts.push(...[...set].sort((a, b) => a - b));
+      if (!bodyCuts.length) bodyCuts.push(0);
+    }
     // ---- 3) frames, de-duplicate, enforce minimum length
     let cuts = [...new Set(bodyCuts)].sort((x, y) => x - y).map(q => ({ q, t: tAt(q), kind: kindAt(q), frame: frameOf(tAt(q)) }));
     const kept = [];
@@ -697,8 +867,12 @@
       if (endFrame - c.frame < minFrames) continue;
       const last = kept[kept.length - 1];
       if (last && c.frame - last.frame < minFrames) {
-        // too close: a beat always wins over a half / quarter cut
-        if (c.q % 4 === 0 && last.q % 4 !== 0 && (kept.length < 2 || c.frame - kept[kept.length - 2].frame >= minFrames)) kept[kept.length - 1] = c;
+        // too close: a beat always wins over a half / quarter cut; in hit mode a strong hit wins (the stronger one),
+        // and a stack's base or end is never dropped
+        const pr = (x) => (stacks.has(x.q) || [...stacks.values()].some(st => st.end === x.q) || (pickupStack && pickupStack.end === x.q) ? 99
+          : hitMode && REQ.has(x.q) ? 2 + REQ.get(x.q) : x.q % 4 === 0 ? 1 : 0);
+        const better = hitMode ? pr(c) > pr(last) : (c.q % 4 === 0 && last.q % 4 !== 0);
+        if (better && (kept.length < 2 || c.frame - kept[kept.length - 2].frame >= minFrames)) kept[kept.length - 1] = c;
         continue;
       }
       kept.push(c);
@@ -739,7 +913,7 @@
         dx: +((rand() - 0.5) * 0.22).toFixed(3),              // offset, fraction of the square (+-0.11)
         dy: +((rand() - 0.5) * 0.12 - 0.03).toFixed(3),       // card centre y 0.36-0.48
         scale: +(0.62 + rand() * 0.12).toFixed(3),            // card width, fraction of the square
-        hit: +hitAt(cq).toFixed(2),                           // the song's hit strength where the card lands
+        hit: +(hitMode && REQ.has(cq) ? REQ.get(cq) : hitAt(cq)).toFixed(2),   // the song's hit strength where the card lands
       };
     };
     const slots = cuts.map((c, k) => {
@@ -820,8 +994,20 @@
     // coverage QA: every beat inside the video must have a cut, a card or the intro clear on its frame
     const hitFrames = new Set();
     slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); if (s.zoom_land_frame != null) hitFrames.add(s.zoom_land_frame); (s.covered_frames || []).forEach(f => hitFrames.add(f)); });
-    const beatFrames = beats.filter(b => frameOf(b.t) >= minFrames && b.t < lastCutT).map(b => frameOf(b.t));
-    const missed = beatFrames.filter(f => !hitFrames.has(f));
+    // in hit mode a beat with no hit inside a card stack is held (the stack's cards are on the hits around it)
+    const heldF = [];
+    slots.forEach(s => { if (s.overlay === 'stack') heldF.push([s.start_frame, s.end_frame]); });
+    const isHeld = (f) => hitMode && heldF.some(([a, b]) => f > a && f < b);
+    const beatFrames = beats.filter((b, i) => frameOf(b.t) >= minFrames && b.t < lastCutT && !(isHeld(frameOf(tAt(4 * i))) && !REQ.has(4 * i)))
+      .map((b, i) => frameOf(tAt(beats.indexOf(b) * 4)));
+    // hit mode: a beat with no drum hit, closer than the shortest clip to a hit that has its cut, is covered by that
+    // cut (two cuts can't be that close; the audible hit wins). A beat WITH a hit always needs its own frame.
+    const silentBeat = (f) => hitMode && ![...REQ.keys()].some(q => frameOf(tAt(q)) === f);
+    const nearCut = (f) => [...REQ.keys()].some(q => { const g = frameOf(tAt(q)); return hitFrames.has(g) && Math.abs(g - f) < minFrames; });
+    const missed = beatFrames.filter(f => !hitFrames.has(f) && !(silentBeat(f) && nearCut(f)));
+    // hit QA: every strong drum hit of the song inside the video has a cut or a card on its frame
+    const hitQFrames = [...REQ.keys()].map(q => frameOf(tAt(q))).filter(f => f >= minFrames && f < endFrame - 3).sort((a, b) => a - b);
+    const hitsMissed = hitQFrames.filter(f => !hitFrames.has(f));
     // genetics: each line of the customer's text is a chapter caption (plan.captions); other styles: one text block
     const text = !captions && o.text && String(o.text).trim()
       ? { content: String(o.text).replace(/\r/g, '').trim(), style: textStyle, start_frame: 0, end_frame: endFrame }
@@ -843,7 +1029,7 @@
       canvas: { w: 1080, h: 1920, square: 1080, square_y: 420, bars: '#000000' },
       audio: { start_s: +audioStart.toFixed(4), duration_s: +(endFrame / fps).toFixed(4), fade_out_s: o.fadeSeconds == null ? 2 : o.fadeSeconds },
       transition: T.transition,
-      end_fade_s: 0.4,
+      end_fade_s: 0,   // the picture never fades: only the song fades out (audio.fade_out_s, 2 s) (user, 2026-12-15)
       text,
       captions: captions || undefined,
       chapters: chapters ? chapters.map(c => ({ device: c.device, line: c.line, start_s: c.startQ > 0 ? +(Math.max(0, tAt(c.startQ) - audioStart)).toFixed(2) : 0 })) : undefined,
@@ -862,6 +1048,10 @@
       beats_in_video: beatFrames.length,
       beats_hit: beatFrames.length - missed.length,
       beats_missed_frames: missed,
+      hits_in_video: hitQFrames.length,
+      hits_hit: hitQFrames.length - hitsMissed.length,
+      hits_missed_frames: hitsMissed,
+      hits_off_grid: hitsOffGrid,
       rules: [
         'Clips sourced only from Pinterest GIF search; pin text must name the request',
         '1080x1920 canvas, each clip hard-cropped 1:1 centred on the face, 1080x1080 at y=420, black bars',
@@ -872,6 +1062,6 @@
     };
   }
 
-  const api = { STYLES, KEYWORDS, CATEGORY_POOLS, KEYWORD_GROUP, EDIT_TYPES, TEXT_STYLES, SHOTS, analyzeAudio, buildPlan, validateKeywords, pinterestUrl, pinterestQuery };
+  const api = { STYLES, KEYWORDS, CATEGORY_POOLS, KEYWORD_GROUP, EDIT_TYPES, TEXT_STYLES, SHOTS, analyzeAudio, detectHits, buildPlan, validateKeywords, pinterestUrl, pinterestQuery };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LooksEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

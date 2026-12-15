@@ -89,7 +89,7 @@ Inspiration edits are read for their style only; their captions are never reused
 * **Body:** a new clip on **every beat** (every half beat when the beat is longer than 0.56 s), plus extra half-beat cuts on real off-beat hits,
   and a faster stutter on the 2 beats before every phrase downbeat. Clips last about 0.3–0.5 s.
 * **Mid-song card moment:** around 55% of the song, cards land on the half beats over a full-frame clip.
-* **Whip-in:** the first frame of every new clip or card is motion-blurred. A 0.4 s fade to black ends the video.
+* **Whip-in:** the first frame of every new clip or card is motion-blurred. The picture never fades; only the song fades out over its last 2 s.
 
 Edit types the notes can switch to: `rapid` (“faster cuts”), `slow-burn` (“slower cuts”: one clip per beat),
 `montage` (“no overlay cards”). `versus` alternates male and female categories. A single named person uses the `muse` type,
@@ -109,6 +109,14 @@ and can turn cards off when it has none. Notes always win over the inspiration.
   each beat snapped to its real transient (±30 ms), bar downbeats, and off-beat hit flags.
 * Cut frame = `round((beat_time − audio_start) × fps)`, computed from absolute times so there is no drift. Worst error is under half a frame (16.7 ms).
 * **Every beat in the video is hit:** each beat has a cut, a card or the intro change on its frame. `plan.js` refuses a plan that misses one.
+* **Every drum hit is hit (rule for every song a customer uploads, every style, 2026-12-15):** the engine finds the
+  song's real drum hits (`detectHits`: spectral-flux onsets, peak-picked against the local average) and EVERY hit,
+  weak ones included, gets a cut or a card on its exact frame, wherever it falls (beat, half beat or 16th), plus a cut
+  on every beat. Hits closer than the shortest clip (4 frames, a flam / roll) count as one. Inside a card stack the
+  cards take the hits and every beat in the stack gets a card too. `plan.js` refuses a plan that misses a hit or a
+  beat (drum hits hit N/N, beats hit N/N).
+* **Tempo:** found by the engine; when it is known (the notes say “116 bpm”, or `--bpm`), the beat grid follows it.
+* **End:** only the song fades out (last 2 s); the picture never fades.
   A beat always wins over a half or quarter cut. The shortest clip is 4 frames.
 * Slots tile the timeline with no gaps and no free frames.
 
