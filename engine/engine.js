@@ -112,9 +112,7 @@
   // Genetics chapters ("devices"), in story order.
   const STORY = ['hook', 'ladder', 'eyes', 'cards', 'panels', 'outro'];
 
-  // Slowest tempo (beats per minute) that still counts as upbeat and high tempo: overlay cards are used only
-  // at or above it (user rule, 2026-12-12).
-  const OVERLAY_MIN_BPM = 115;
+  // (2026-12-12 to 2026-12-15 overlay cards needed >= 115 BPM; the user removed that rule: Overlay always has cards.)
 
   // On-screen text styles a customer can pick. Rendering details live in engine/render.py (TEXT_STYLES).
   const TEXT_STYLES = {
@@ -492,13 +490,14 @@
     const { analysis, fps = 30, seed = 1 } = o;
     const startOnFirstBeat = o.start === 'beat';
     const type = EDIT_TYPES[o.type] ? o.type : 'overlay';
-    // Overlay cards (intro stack + mid-song card moment) only on upbeat, high-tempo songs (user rule):
-    // below OVERLAY_MIN_BPM every clip is full frame, whatever the edit type.
-    // o.overlays (what the customer asked for, in the notes or through an inspiration edit) wins over the tempo rule:
+    // Overlay cards come with the Overlay style (and its overlay / muse / versus / rapid types) on EVERY song, any
+    // tempo (user, 2026-12-15: the tempo rule is gone). Where they go is decided by the song: cards only on its best
+    // beats (hitAt below). Styles without cards of their own (Basic, Genetics, Dissolve, Split) get none.
+    // o.overlays (what the customer asked for, in the notes or through an inspiration edit) wins:
     // 'heavy' = card stacks on every bar, 'normal' = the type's own cards, 'none' = no cards.
-    const songBpm = 60 / analysis.period;
+    const baseHasCards = !!(EDIT_TYPES[type].intro || EDIT_TYPES[type].midCards);
     const overlayMode = o.overlays === 'heavy' || o.overlays === 'normal' || o.overlays === 'none' ? o.overlays
-      : (songBpm >= OVERLAY_MIN_BPM ? 'normal' : 'none');
+      : (baseHasCards ? 'normal' : 'none');
     const overlayCards = overlayMode !== 'none';
     const base = EDIT_TYPES[type];
     const T = overlayMode === 'none' ? { ...base, intro: false, midCards: false }
@@ -553,24 +552,39 @@
       return 0;
     };
     const heavy = overlayMode === 'heavy';
-    const CARD_HIT = heavy ? 0.7 : 0.8;          // a hit strong enough to carry a card
-    const ACCENT = heavy ? 1.2 : 1.35;           // an accent: a bar worth a card moment
-    const BIG = 1.8;                             // a big isolated hit: a single card pop
+    // Cards only on THIS song's best beats (user, 2026-12-15: cards on random beats don't feel immersive). The bars
+    // come from the song's own hits (every beat and half beat, against its median beat): a card needs a hit in the
+    // song's top quarter (top 40% for "lots of overlays"), a pop one in its top 10%.
+    const allHits = [...beats.map(b => b.strength / medS), ...halves.map(h => h.strength / medS)].sort((p, q) => p - q);
+    const pct = (f) => (allHits.length ? allHits[Math.min(allHits.length - 1, Math.floor(f * (allHits.length - 1)))] : 1);
+    const CARD_HIT = heavy ? Math.max(0.85, pct(0.6)) : Math.max(1.0, pct(0.75));   // one of the song's best beats
+    const ACCENT = heavy ? Math.max(1.2, pct(0.75)) : Math.max(1.35, pct(0.8));       // an accent: a bar worth a card moment
+    const BIG = Math.max(1.4, pct(0.85));                                            // a big isolated hit: a single card pop
 
     // ---- 1) intro: base clip + card stack (ref #1)
     let bodyStartQ = 0, introCards = [], introClearQ = null;
-    if (T.intro) {
+    // Overlay family (user rule 2026-12-15): card STACKS on the song's runs of best beats replace the old fixed intro
+    // stack / mid-song moment / pops. The clip behind a stack stays the same while a card lands on every best beat and
+    // best half beat of the run (up to MAX_STACK); at the first weak beat the cards clear and normal cuts resume.
+    const useStacks = T.style !== 'genetics' && !!(T.intro || T.midCards || T.everyBar);
+    const MIN_STACK = 3, MAX_STACK = 6;
+    if (T.intro && !useStacks) {
       // intro ends on the first downbeat 1.6-3.2 s in (else the first beat after 1.8 s)
       let e = beats.findIndex(b => b.downbeat && b.t - audioStart >= 1.6 && b.t - audioStart <= 3.2);
       if (e < 0) e = beats.findIndex(b => b.t - audioStart >= 1.8);
       if (e >= 3 && beatT(e) < lastCutT) {
-        bodyStartQ = 4 * e;
-        introClearQ = 4 * (e - 1) + (P > 0.6 ? 2 : 0);       // base alone for the last beat (half beat if slow)
         let q0 = 0;
         while (frameOf(tAt(q0)) < minFrames) q0 += 2;        // base alone until the first beat / half beat (>= 4 frames)
-        // a card on every beat (every beat is hit) and on every half beat where the song hits
-        for (let q = q0; q < introClearQ; q += 2) if (q % 4 === 0 || hitAt(q) >= CARD_HIT) introCards.push(q);
-        if (introCards.filter(q => q % 4 !== 0 || hitAt(q) >= CARD_HIT).length < 2) {   // no hits to stack on: no intro
+        // cards only on the song's BEST beats (user, 2026-12-15): the stack runs while the beats are strong hits and
+        // ends at the first weak beat: the cards clear on that beat and the body's first cut is on the next one,
+        // so every beat still gets a change on screen
+        const w = beats.findIndex((b, i) => 4 * i >= q0 && i < e && hitAt(4 * i) < CARD_HIT);
+        if (w >= 0) e = w + 1;
+        bodyStartQ = 4 * e;
+        introClearQ = w >= 0 ? 4 * w : 4 * (e - 1) + (P > 0.6 ? 2 : 0);   // base alone for the last beat (half beat if slow)
+        // a card on every strong beat and on every half beat where the song hits as hard
+        for (let q = q0; q < introClearQ; q += 2) if (hitAt(q) >= CARD_HIT) introCards.push(q);
+        if (introCards.length < 2 || bodyStartQ < 8 || beatT(e) >= lastCutT) {   // no strong hits to stack on: no intro
           bodyStartQ = 0; introCards = []; introClearQ = null;
         }
       }
@@ -615,25 +629,60 @@
         let n = 0;
         beats.forEach((b, i) => {
           const q = 4 * i;
-          if (b.downbeat || hitAt(q) < BIG || q - 4 < bodyStartQ || b.t + P >= lastCutT) return;
+          // any of the song's biggest hits, downbeats too (a downbeat that is already a card moment is skipped below)
+          if (cardMoments.has(q) || hitAt(q) < BIG || q - 4 < bodyStartQ || b.t + P >= lastCutT) return;
           if (inMoment(q) || inMoment(q - 4) || inMoment(q + 3) || pops.has(q - 4) || pops.has(q + 4) || pops.has(q - 8)) return;
-          if (!T.everyBar && n >= 2) return;
+          if (!T.everyBar && n >= Math.max(3, Math.round(target / 4))) return;   // about one pop every 4 s at most
           if (beats[i - 1] && beats[i - 1].downbeat && cardMoments.has(q - 4)) return;
           pops.add(q - 4); n++;
         });
       }
     }
-    const nextMoment = (q) => { let m = null; for (const c of [...cardMoments, ...pops]) if (c > q && (m === null || c < m)) m = c; return m; };
+    // ---- stacks: runs of best beats. stacks: base cut q -> { cards: [q...], end: q where normal cuts resume }
+    const stacks = new Map();
+    let pickupStack = null;   // a run on the song's first beat: the pickup clip (before beat 1) is its base
+    if (useStacks) {
+      cardMoments.clear(); pops.clear();
+      const best = (q) => hitAt(q) >= CARD_HIT;
+      const pickupOk = !startOnFirstBeat && frameOf(beats[0].t) >= minFrames;
+      let prevEnd = 0;
+      for (let i = 0; i < beats.length; i++) {
+        if (!best(4 * i) || beatT(i) >= lastCutT) continue;
+        let base = 4 * i - 4;
+        const cards = [];
+        if (i === 0 && pickupOk) base = -1;
+        else if (base < prevEnd) {   // no free beat before the run: its first beat is the cut, cards from the next best
+          base = 4 * i;
+        }
+        let q2 = base === 4 * i ? 4 * i + 2 : 4 * i, end = null;
+        for (; tAt(q2) < lastCutT; q2 += 2) {
+          if (q2 % 4 === 0 && !best(q2)) { end = q2; break; }        // first weak beat: the stack ends, a cut here
+          if (best(q2)) {
+            if (cards.length >= MAX_STACK) { end = q2 % 4 === 0 ? q2 : q2 + 2; break; }
+            cards.push(q2);
+          }
+        }
+        if (end === null) end = q2 % 4 === 0 ? q2 : q2 + 2;
+        if (cards.length < MIN_STACK) { continue; }   // a stack is 3-6 cards: fewer best beats in a row get normal cuts
+        if (base === -1) pickupStack = { cards, end };
+        else stacks.set(base, { cards, end });
+        prevEnd = end;
+        i = Math.max(i, end / 4 - 1);
+      }
+      if (pickupStack) bodyCuts[0] = pickupStack.end;
+    }
+    const nextMoment = (q) => { let m = null; for (const c of [...cardMoments, ...pops, ...stacks.keys()]) if (c > q && (m === null || c < m)) m = c; return m; };
     let q = bodyCuts[0];
     while (true) {
       const i = Math.floor(q / 4);
       let step = unitQ;
-      if (cardMoments.has(q) || pops.has(q)) step = 8;        // card moment / pop: 2 beats
+      if (stacks.has(q)) step = stacks.get(q).end - q;        // a stack: one clip until its run of best beats ends
+      else if (cardMoments.has(q) || pops.has(q)) step = 8;   // card moment / pop: 2 beats
       else if (T.flurry && isFlurryBeat(i)) step = Math.max(1, unitQ / 2);
       // never step over a card moment
       const nm = nextMoment(q);
       if (nm != null && q + step > nm) step = nm - q;
-      if (burstOn && unitQ === 4 && step === 4 && q % 4 === 0 && halves[i] && halves[i].hit && !(beats[i] && beats[i].downbeat)) {
+      if (burstOn && !stacks.has(q) && unitQ === 4 && step === 4 && q % 4 === 0 && halves[i] && halves[i].hit && !(beats[i] && beats[i].downbeat)) {
         if (tAt(q + 2) < lastCutT) bodyCuts.push(q + 2);
       }
       q += step;
@@ -714,6 +763,15 @@
           slot.cards.push(makeCard(cq, clearF)); last = f;
         }
         slot.intro_clear_frame = clearF;
+      } else if ((c.kind === 'pickup' && pickupStack) || stacks.has(c.q)) {
+        const st = c.kind === 'pickup' ? pickupStack : stacks.get(c.q);
+        let last = startFrame;
+        for (const cq of st.cards) {
+          const f = frameOf(tAt(cq));
+          if (f - last < minFrames || nextFrame - f < minFrames) continue;
+          slot.cards.push(makeCard(cq, nextFrame)); last = f;
+        }
+        slot.overlay = 'stack';
       } else if (cardMoments.has(c.q)) {
         // the middle beat always gets a card (every beat is hit); the half beats only where the song hits
         let last = startFrame;

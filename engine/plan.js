@@ -21,7 +21,10 @@ let raw;
 try { raw = decode([]); } catch (e) { raw = decode(['-af', 'pan=mono|c0=c0']); }
 const samples = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 
-const analysis = E.analyzeAudio(samples, sr);
+// --bpm N: the song's tempo is known (the customer wrote it, or it was measured): the beat grid is searched only
+// around it (N +- 3), so an accent pattern can never be taken for the beat. Without it: the engine finds the tempo.
+const analysis = args.bpm ? E.analyzeAudio(samples, sr, { minBpm: +args.bpm - 3, maxBpm: +args.bpm + 3, preferLo: 0, preferHi: 999 })
+  : E.analyzeAudio(samples, sr);
 if (args.bars) {   // how many one-bar story chapters this song has room for (story.py writes to fit)
   const bars = analysis.beats.filter(b => b.downbeat && b.t < analysis.duration - 2).length + 1;
   console.log(JSON.stringify({ bars, bpm: +(60 / analysis.period).toFixed(1), duration_s: +analysis.duration.toFixed(2) }));
@@ -40,7 +43,7 @@ plan = E.buildPlan({
   fadeSeconds: args.fade != null ? +args.fade : 2,
   seed: +(args.seed || 1),
   start: args.start || 'pickup',
-  overlays: args.overlays,   // heavy | normal | none; default: by tempo (OVERLAY_MIN_BPM)
+  overlays: args.overlays,   // heavy | normal | none; default: the edit type's own cards (Overlay has them)
   pace: args.pace,           // fast | slow (notes "faster cuts" / "slower cuts" on the new styles)
   story: args.story ? JSON.parse(fs.readFileSync(args.story, 'utf8')) : null,   // genetics: engine/story.py output
 });

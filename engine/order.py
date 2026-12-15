@@ -46,11 +46,56 @@ LABEL = {'rapid': 'faster cuts', 'slow-burn': 'slower cuts', 'montage': 'no over
          'heavy': 'lots of overlays', 'music': 'cuts with the music'}
 
 
+T = r'(\d{1,2}:\d{2}|\d+(?:\.\d+)?)\s*(?:seconds?\b|secs?\b|s\b)?'
+SONG_START = re.compile(r'\b(?:start|begin|starts|begins|starting|beginning)\s+(?:the\s+|my\s+)?(?:song|sound|audio|music|it|edit|video)?\s*'
+                        r'(?:from|at)\s+' + T + r'(?:\s+(?:in(?:to)?|of)\s+(?:the\s+)?(?:song|sound|audio|music|video))?', re.I)
+SONG_END = re.compile(r'\b(?:end|ends|ending|stop|stops|finish|finishes|cut)\s+(?:the\s+|my\s+)?(?:song|sound|audio|music|it|edit|video)?\s*'
+                      r'(?:at|by|on)\s+' + T, re.I)
+SONG_FROM_TO = re.compile(r'\b(?:use\s+(?:the\s+)?(?:song|sound|audio)\s+)?from\s+' + T + r'\s*(?:to|until|till|-)\s*' + T, re.I)
+
+
+def _secs(t):
+    if ':' in t:
+        m, s = t.split(':')
+        return int(m) * 60 + int(s)
+    return float(t)
+
+
+def parse_song_range(n):
+    """Which part of the song to use: "start the song from 13 seconds ... end it at 25 seconds", "from 0:13 to 0:25".
+    -> (start, end, text with those phrases taken out); start / end None when not asked."""
+    start = end = None
+    m = SONG_FROM_TO.search(n)
+    if m:
+        start, end = _secs(m.group(1)), _secs(m.group(2))
+        n = n.replace(m.group(0), ' ')
+    m = SONG_START.search(n)
+    if m:
+        start = _secs(m.group(1)); n = n.replace(m.group(0), ' ')
+    m = SONG_END.search(n)
+    if m:
+        end = _secs(m.group(1)); n = n.replace(m.group(0), ' ')
+    return start, end, n
+
+
 def read_notes(notes):
-    out = {'seconds': None, 'type': None, 'transition': None, 'overlays': None, 'sync': None, 'question': None}
+    out = {'seconds': None, 'type': None, 'transition': None, 'overlays': None, 'sync': None, 'question': None,
+           'song_start': None, 'song_end': None, 'bpm': None}
     if not notes or not notes.strip():
         return out
     n = notes.strip().lower()
+    out['song_start'], out['song_end'], n = parse_song_range(n)
+    m = re.search(r"(?:\b(?:the\s+)?(?:song|track|sound|beat|music|it)(?:\s+is|'s|s)?(?:\s+at)?\s+)?"
+                  r"(?:\b(\d{2,3}(?:\.\d+)?)\s*bpm\b|\bbpm\s*(?:is|of|=|:)?\s*(\d{2,3}(?:\.\d+)?)\b)", n)
+    if m:   # the customer knows the song's tempo ("it's 116 bpm"): the beat grid follows it
+        out['bpm'] = float(m.group(1) or m.group(2)); n = n.replace(m.group(0), ' ')
+        if not 50 <= out['bpm'] <= 220:
+            out['question'] = f'{out["bpm"]:g} BPM doesn’t look right for a song. Can you give an example for me, like “the song is 120 bpm”?'
+            return out
+    if out['song_start'] is not None and out['song_end'] is not None and out['song_end'] <= out['song_start']:
+        out['question'] = (f'Your notes start the song at {out["song_start"]:g} seconds and end it at {out["song_end"]:g} seconds. '
+                           f'Can you give an example for me of the part you want, like “start the song from 13 seconds and end it at 25 seconds”?')
+        return out
     unknown = []
     for clause in re.split(r'[,.;!?\n]+|\band\b|\bbut\b', n):
         c = clause.strip()

@@ -60,6 +60,7 @@ def main():
     ap.add_argument('--keep-clips', action='store_true', help='keep work/<order>/ (debugging)')
     ap.add_argument('--inspo', default=None, help='an inspiration edit (video file) to take pace and overlays from')
     ap.add_argument('--seed', default=str(int(time.time()) % 100000))
+    ap.add_argument('--bpm', type=float, default=None, help='the song\'s tempo when known (also from notes: "116 bpm")')
     a = ap.parse_args()
     os.chdir(ROOT)
 
@@ -94,6 +95,33 @@ def main():
     plan_path = os.path.join('plans', tag + '.json')
     os.makedirs('plans', exist_ok=True)
 
+    if notes.get('song_start') is not None or notes.get('song_end') is not None:
+        # the customer picked a part of the song ("start the song from 13 seconds ... end it at 25 seconds"): the edit
+        # is made on that part only (its length; the usual 2 s fade-out at its end)
+        try:
+            dur = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', a.song],
+                                       capture_output=True, text=True).stdout.strip())
+        except ValueError:
+            print('QUESTION: I couldn’t read that song file. Can you import it again as an MP3 or WAV?', flush=True)
+            sys.exit(4)
+        s0, s1 = notes.get('song_start') or 0.0, notes.get('song_end') or dur
+        if s0 >= dur or s1 > dur + 0.5 or s1 - s0 < 3:
+            print(f'QUESTION: Your song is {dur:.0f} seconds long, so I can’t use {s0:g} to {s1:g} seconds of it. '
+                  f'Can you give an example for me of the part you want (at least 3 seconds long), like '
+                  f'“start the song from 10 seconds and end it at 25 seconds”?', flush=True)
+            sys.exit(4)
+        s1 = min(s1, dur)
+        cut_song = os.path.join('plans', tag + '.song.wav')
+        r = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', f'{s0:.3f}', '-to', f'{s1:.3f}',
+                            '-i', a.song, '-vn', '-ac', '2', '-ar', '44100', cut_song])
+        if r.returncode or not os.path.exists(cut_song):
+            print('QUESTION: I couldn’t read that song file. Can you import it again as an MP3 or WAV?', flush=True)
+            sys.exit(4)
+        a.song = cut_song
+        step(f'song: {s0:g}s to {s1:g}s of the file ({s1 - s0:g}s, from notes)')
+
+    bpm = a.bpm or notes.get('bpm')
+    bpm_arg = ['--bpm', f'{bpm:g}'] if bpm else []
     categories = {'pretty boy', 'chad', 'stacy', 'looksism', 'prettyboy', 'pretty boys', 'chads', 'stacys'}
     pace = None
     if a.edit == 'overlay':
@@ -103,8 +131,7 @@ def main():
         etype = a.type or a.edit
         pace = {'rapid': 'fast', 'slow-burn': 'slow'}.get(notes['type']) or {'rapid': 'fast', 'slow-burn': 'slow'}.get(inspo.get('type'))
     # overlays: the notes win (the customer asked). An inspiration edit with no cards turns cards off;
-    # otherwise the tempo rule decides (cards only at >= 115 BPM), so an inspiration never forces
-    # cards onto a slow song.
+    # otherwise the picked style decides (Overlay has cards on any song, placed on its best beats).
     overlays = notes['overlays'] or ('none' if inspo.get('overlays') == 'none' or notes['type'] == 'montage' else None)
     # Genetics is about a topic ("the genetic lottery") or a person. A topic is shown with looksism faces
     # (all categories); a person or a category with their own GIFs.
@@ -114,7 +141,7 @@ def main():
         # Genetics writes its own story for whatever the customer asked for (engine/story.py): the captions, which
         # chapter shows what, and a Pinterest search per chapter. Lines the customer typed are kept as they are.
         import story as ST
-        r = subprocess.run(['node', os.path.join(ENGINE, 'plan.js'), '--audio', a.song, '--bars', '1'],
+        r = subprocess.run(['node', os.path.join(ENGINE, 'plan.js'), '--audio', a.song, *bpm_arg, '--bars', '1'],
                            capture_output=True, text=True)
         bars = json.loads(r.stdout.strip().splitlines()[-1])['bars'] if r.returncode == 0 and r.stdout.strip() else 8
         story = ST.write_story(style, a.text, a.seed, bars, a.notes)
@@ -127,7 +154,7 @@ def main():
 
     step(f'1/3 plan: style "{style}", edit type {etype}, '
          + (f'{seconds:g}s (from notes)' if seconds else 'whole song') + (f', text "{a.text}"' if a.text else ', no text'))
-    cmd = ['node', os.path.join(ENGINE, 'plan.js'), '--audio', a.song, '--category', search, '--type', etype,
+    cmd = ['node', os.path.join(ENGINE, 'plan.js'), '--audio', a.song, *bpm_arg, '--category', search, '--type', etype,
            '--seed', a.seed, '--out', plan_path, '--text-style', a.text_style]
     if a.text.strip():
         cmd += ['--text', a.text]
