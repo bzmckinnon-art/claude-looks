@@ -50,6 +50,10 @@ TEXT_STYLES = {
 # at FRAME_BUDGET bytes. Clip analysis and rendering both read through here, so they always see the same frames.
 MAX_SIDE = int(os.environ.get('MAX_SIDE', 720))
 FRAME_BUDGET = int(os.environ.get('FRAME_BUDGET_MB', 64)) << 20
+# Render quality: crops are cut from the full-resolution source (up to 4K) and kept up to HIRES_SIDE px (the output
+# square is 1080, a bit more leaves room for zooms). HIRES_CROP=0 goes back to cropping the MAX_SIDE copy.
+HIRES_CROP = os.environ.get('HIRES_CROP', '1') != '0'
+HIRES_SIDE = int(os.environ.get('HIRES_SIDE', 1440))
 # Encoder: 1 thread + short lookahead keep x264 near 200 MB at 1080x1920 (defaults use 440 MB).
 ENC_THREADS = os.environ.get('ENC_THREADS', '1')
 ENC_PRESET = os.environ.get('ENC_PRESET', 'veryfast')
@@ -69,6 +73,26 @@ def read_all(path, keep=None, crop=None):
         if not ok:
             break
         k = MAX_SIDE / max(f.shape[:2])
+        if HIRES_CROP and keep is not None and crop and k < 1:
+            # render: the crop (planned on the MAX_SIDE copy) is cut from the FULL-resolution frame, so 1080p/4K
+            # sources stay sharp; frames are still counted at their MAX_SIDE size, so the same frames are seen
+            sw, sh = max(2, int(f.shape[1] * k)), max(2, int(f.shape[0] * k))
+            used += sw * sh * f.shape[2]
+            if i in keep:
+                side, x, y = crop
+                fx, fy = f.shape[1] / sw, f.shape[0] / sh
+                x0, y0 = int(round(x * fx)), int(round(y * fy))
+                n = int(round(side * min(fx, fy)))
+                sq = f[y0:y0 + n, x0:x0 + n]
+                if max(sq.shape[:2]) > HIRES_SIDE:
+                    sq = cv2.resize(sq, (HIRES_SIDE, HIRES_SIDE) if sq.shape[0] == sq.shape[1] else
+                                    (max(2, int(sq.shape[1] * HIRES_SIDE / max(sq.shape[:2]))),
+                                     max(2, int(sq.shape[0] * HIRES_SIDE / max(sq.shape[:2])))), interpolation=cv2.INTER_AREA)
+                else:
+                    sq = sq.copy()
+                kept[i] = sq
+            i += 1
+            continue
         if k < 1:
             f = cv2.resize(f, (max(2, int(f.shape[1] * k)), max(2, int(f.shape[0] * k))), interpolation=cv2.INTER_AREA)
         used += f.nbytes   # counted the same way with or without keep, so both see the same frames

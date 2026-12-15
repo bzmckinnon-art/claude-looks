@@ -5,3 +5,5 @@ pillow
 fonttools
 rapidocr-onnxruntime
 anthropic
+yt-dlp
+curl_cffi

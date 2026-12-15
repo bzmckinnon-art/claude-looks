@@ -42,6 +42,14 @@ def gather(kw, count, work, minutes):
     if have() < count:   # a different GIF for every shot (no repeats) when Pinterest has enough: search deeper once
         print(f'   {have()} usable for {count} shots, searching deeper so no clip repeats', flush=True)
         run('600', minutes * 2)
+    # not enough valid GIFs (some people have none): video clips, TikTok first (their own videos + fan edits),
+    # YouTube only when TikTok has not one usable clip. Best quality up to 4K. Adds to the folder, deletes no GIF.
+    have_all = lambda: len([f for f in os.listdir(dest) if f.lower().endswith(VIDEO_EXT)]) if os.path.isdir(dest) else 0
+    if have_all() < count:
+        print(f'   {have_all()} usable GIFs for {count} shots: adding video clips (TikTok, YouTube last)', flush=True)
+        subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_video.py'), '--request', kw, '--dest', dest,
+                        '--count', str(want), '--minutes', str(max(6, minutes * 3))])
+        return have_all()
     return have()
 
 
@@ -179,12 +187,12 @@ def main():
                 short[fallback[kw]] = short.get(fallback[kw], 0) + (cnt - n)
                 continue
             if 0 < n < MIN_CLIPS:
-                print(f'QUESTION: I only found {n} usable Pinterest GIFs for “{kw}”, and an edit needs at least {MIN_CLIPS}. '
+                print(f'QUESTION: I only found {n} usable GIFs and clips (Pinterest, TikTok) for “{kw}”, and an edit needs at least {MIN_CLIPS}. '
                       f'Can you give an example for me of another way to search for them, like their full name?', flush=True)
                 sys.exit(4)
             if n == 0:
-                print(f'QUESTION: I couldn’t find usable Pinterest GIFs for “{kw}”. Can you check the spelling, '
-                      f'or give an example for me of who you mean (their full name)?', flush=True)
+                print(f'QUESTION: I couldn’t find usable GIFs or TikTok clips for “{kw}”. Can you check the spelling, '
+                      f'or give an example for me of who you mean (their full name or their TikTok @)?', flush=True)
                 sys.exit(4)
         for kw, cnt in short.items():
             print(f'   backup search for the story:', flush=True)
