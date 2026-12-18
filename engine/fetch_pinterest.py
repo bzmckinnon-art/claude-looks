@@ -54,6 +54,84 @@ def spec_for(req):
     return s, {'queries': [f'{req} {q}' for q in qs], 'names': None}
 
 
+def image_spec_for(req):
+    """Photo searches for the overlay cards (user rule 2026-12-18: cards use images, not GIFs)."""
+    s, sp = spec_for(req)
+    base = {'pretty_boy': 'pretty boy', 'chad': 'male model', 'stacy': 'female model'}.get(s, req)
+    qs = ['', ' aesthetic', ' photoshoot', ' icon', ' pfp', ' face', ' portrait', ' close up']
+    return s, {'queries': [f'{base}{q}' for q in qs], 'names': sp['names']}
+
+
+_ORB = None
+DUP_MATCHES = 100   # photo duplicates (a re-post with a sticker, another crop or filter): ORB feature matches of the
+                    # face crops; the user's test set: duplicates 239-339, different photos at most 45
+
+
+def crop_sig(sq):
+    global _ORB
+    if _ORB is None:
+        _ORB = cv2.ORB_create(500)
+    g = cv2.cvtColor(cv2.resize(sq, (400, 400), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    return _ORB.detectAndCompute(g, None)[1]
+
+
+def same_photo(a, b):
+    if a is None or b is None or len(a) < 2 or len(b) < 2:
+        return False
+    m = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(a, b, k=2)
+    return sum(1 for x in m if len(x) == 2 and x[0].distance < 0.75 * x[1].distance) >= DUP_MATCHES
+
+
+IMG_SIDE = 1440   # stored photo size (longest side): cards are shown up to ~800 px wide, photos stay sharp
+
+
+def vet_image(path, kept=None):
+    """A photo for an overlay card. Rules (same as the GIFs, for one frame): a clear face (two detectors agree),
+    one dominant person, close-up / medium close-up, no text or watermark, big enough, not a duplicate.
+    On success the photo is re-saved (longest side IMG_SIDE) with its face-centred square crop in <path>.crop.json."""
+    img = cv2.imread(path, cv2.IMREAD_COLOR)
+    if img is None:
+        return False, 'unreadable'
+    h, w = img.shape[:2]
+    if min(h, w) < 360:
+        return False, 'too small'
+    k = min(1.0, IMG_SIDE / max(h, w))
+    if k < 1:
+        img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA); h, w = img.shape[:2]
+    f = yunet_face(img)
+    if not f:
+        return False, 'no clear face'
+    cx, cy, fs = f
+    hs, m = _faces(img)
+    if not hs:
+        return False, 'no clear face (second check)'
+    allf = yunet_faces(img)
+    if (len(hs) > 1 and hs[1] > 0.5 * hs[0]) or (len(allf) > 1 and allf[1][2] > 0.25 * allf[0][2]):
+        return False, 'two or more people'
+    if fs / min(h, w) < 0.22:
+        return False, f'wide shot (face {fs / min(h, w):.2f} of frame)'
+    side = int(np.clip(fs * 2.3, min(h, w) * 0.55, min(h, w))); side -= side % 2
+    if side < 300:
+        return False, 'face too small to be sharp'
+    x = int(np.clip(cx - side / 2, 0, w - side)); y = int(np.clip(cy - side / 2 - fs * 0.10, 0, h - side))
+    if not (x <= cx <= x + side and y <= cy <= y + side):
+        return False, 'face not where the crop is'
+    sq = img[y:y + side, x:x + side]
+    if collage_seam(img):
+        return False, 'collage (two pictures in one)'
+    txt = burned_in_text([img])
+    if txt:
+        return False, f'text on the photo ("{txt[:20]}")'
+    t = crop_sig(sq)
+    for name, o in (kept or {}).items():
+        if same_photo(o, t):
+            return False, f'duplicate of {name}'
+    cv2.imwrite(path, img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    with open(path + '.crop.json', 'w') as fh:
+        json.dump({'side': side, 'x': x, 'y': y}, fh)
+    return True, 'ok'
+
+
 def pin_text(d):
     out = [d[k] for k in TEXT_KEYS if isinstance(d.get(k), str)]
     b = d.get('board')
@@ -65,7 +143,10 @@ def pin_text(d):
     return ' | '.join(t for t in out if t)
 
 
-def search(query, scan, timeout=300):
+IMG_EXT = ('.jpg', '.jpeg', '.png', '.webp')
+
+
+def search(query, scan, timeout=300, images=False):
     url = 'https://www.pinterest.com/search/pins/?q=' + query.replace(' ', '%20') + '&rs=typed'
     try:
         r = subprocess.run(['gallery-dl', '--range', f'1-{scan}', '-j', url], capture_output=True, text=True, timeout=timeout)
@@ -77,7 +158,8 @@ def search(query, scan, timeout=300):
         return []
     pins = []
     for e in data:
-        if isinstance(e, list) and len(e) >= 3 and isinstance(e[1], str) and e[1].endswith('.gif') and isinstance(e[2], dict):
+        if isinstance(e, list) and len(e) >= 3 and isinstance(e[1], str) and isinstance(e[2], dict) and \
+                (e[1].lower().endswith(IMG_EXT) if images else e[1].endswith('.gif')):
             pins.append((e[1], pin_text(e[2])))
     return pins
 
@@ -96,6 +178,31 @@ def _faces(img):
 # github.com/ShiqiYu/libfacedetection.train). The Haar detector can mistake a body part for a face; YuNet does not.
 # A GIF passes only if YuNet sees the real face inside the square the renderer will crop.
 _YUNET = None
+
+
+def yunet_faces(img):
+    """-> [(cx, cy, size)] of every face, biggest first."""
+    yunet_face(img)
+    h, w = img.shape[:2]
+    k = 640 / max(h, w)
+    pad = np.zeros((640, 640, 3), np.uint8)
+    r = cv2.resize(img, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+    pad[:r.shape[0], :r.shape[1]] = r
+    _, fc = _YUNET.detect(pad)
+    out = [((b[0] + b[2] / 2) / k, (b[1] + b[3] / 2) / k, max(b[2], b[3]) / k) for b in (fc if fc is not None else [])]
+    return sorted(out, key=lambda v: -v[2])
+
+
+def collage_seam(img):
+    """True when the photo has a straight edge running right across it (two pictures side by side / stacked)."""
+    h, w = img.shape[:2]
+    g = cv2.cvtColor(cv2.resize(img, (256, max(2, int(256 * h / w)))), cv2.COLOR_BGR2GRAY).astype(np.int16)
+    for a in (g, g.T):
+        n = a.shape[1]
+        d = np.abs(np.diff(a, axis=1))[:, int(n * 0.1):int(n * 0.9)]
+        if (d > 20).mean(axis=0).max() > 0.75:
+            return True
+    return False
 
 
 def yunet_face(img):
@@ -218,40 +325,48 @@ def vet_workers():
 
 def _vet_one(path):
     try:
+        if path.endswith('.jpg'):
+            ok, why = vet_image(path)
+            th = None
+            if ok:
+                im, c = cv2.imread(path), json.load(open(path + '.crop.json'))
+                th = crop_sig(im[c['y']:c['y'] + c['side'], c['x']:c['x'] + c['side']])
+            return path, ok, why, th
         ok, why = vet(path)
         return path, ok, why, (thumbs(path) if ok else None)
     except Exception as e:  # unreadable / broken file
         return path, False, f'error {e}', None
 
 
-def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
-    """Search Pinterest for the request (queries in parallel), download matching GIFs into dest/, vet them,
-    delete the rejects. Returns the number of usable GIFs in dest/."""
-    name, spec = spec_for(request)
+def gather(request, dest, count=40, scan=250, minutes=4.0, log=print, images=False):
+    """Search Pinterest for the request (queries in parallel), download matching GIFs (images=True: photos, for
+    the overlay cards) into dest/, vet them, delete the rejects. Returns the number of usable files in dest/."""
+    name, spec = image_spec_for(request) if images else spec_for(request)
+    ext = '.jpg' if images else '.gif'
     pat = re.compile('|'.join(spec['names']), re.I) if spec['names'] else None
     os.makedirs(dest, exist_ok=True)
     t0 = time.time()
     pins, seen_url = [], set()
     with cf.ThreadPoolExecutor(4) as ex:
-        futs = {ex.submit(search, q, scan, max(30, minutes * 60)): q for q in spec['queries']}
+        futs = {ex.submit(search, q, scan, max(30, minutes * 60), images): q for q in spec['queries']}
         for fu in cf.as_completed(futs):
             for url, text in fu.result():
                 if url not in seen_url:
                     seen_url.add(url); pins.append((url, text))
     match = [(u, t) for u, t in pins if (not pat or pat.search(t)) and not EXCLUDE.search(t)]
     why = f'name "{request}" in pin text, no blocked words' if pat else 'no blocked words'
-    log(f'   Pinterest: {len(pins)} GIF pins found, {len(match)} pass the pin-text check ({why})')
+    log(f'   Pinterest: {len(pins)} {"photo" if images else "GIF"} pins found, {len(match)} pass the pin-text check ({why})')
 
     lock = threading.Lock()
     files, hashes = [], set()
     # a second, deeper search into the same folder keeps what it already has and never re-tries a pin
     tried_path = os.path.join(dest, 'tried.txt')
     tried = set(open(tried_path).read().split()) if os.path.exists(tried_path) else set()
-    have = sorted(f for f in os.listdir(dest) if f.endswith('.gif'))
+    have = sorted(f for f in os.listdir(dest) if f.endswith(ext))
     hashes |= {f[:-4] for f in have}
     match = [(u, t) for u, t in match if u not in tried]
     with open(tried_path, 'a') as f:
-        f.write(''.join(u + '\n' for u, _ in match[:max(count * 2, 30)]))
+        f.write(''.join(u + '\n' for u, _ in match[:max(count * (4 if images else 2), 30)]))
 
     def dl(item):   # each GIF goes straight to disk, so downloads never pile up in memory
         url, text = item
@@ -267,7 +382,7 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
             if h in hashes:
                 return
             hashes.add(h)
-        path = os.path.join(dest, h + '.gif')
+        path = os.path.join(dest, h + ext)
         with open(path, 'wb') as f:
             f.write(data)
         with open(path + '.txt', 'w') as f:
@@ -276,9 +391,10 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
         with lock:
             files.append(path)
     with cf.ThreadPoolExecutor(4 if vet_workers() == 1 else 8) as ex:
-        list(ex.map(dl, match[:max((count - len(have)) * 2, 30)]))
+        # photos: most pins fail the face checks (no face, text, groups), so 4 tries per photo needed
+        list(ex.map(dl, match[:max((count - len(have)) * (4 if images else 2), 30)]))
     files.sort()
-    kept, rejected = {f: thumbs(os.path.join(dest, f)) for f in have}, {}
+    kept, rejected = {f: (_vet_one(os.path.join(dest, f))[3] if images else thumbs(os.path.join(dest, f))) for f in have}, {}
     workers = vet_workers()
 
     def results():
@@ -293,14 +409,14 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print):
                 yield from ex.map(_vet_one, files)
     for path, ok, why, th in results():
         if ok:
-            dup = next((n for n, o in kept.items() if float(np.mean(np.abs(o - th))) < 9), None)
+            dup = next((n for n, o in kept.items() if (same_photo(o, th) if images else float(np.mean(np.abs(o - th))) < 9)), None)
             if dup:
                 ok, why = False, 'duplicate'
         if ok and len(kept) < count:
             kept[os.path.basename(path)] = th
         else:
             rejected[os.path.basename(path)] = why if why == 'over count' or not ok else 'over count'
-            for x in (path, path + '.txt', path + '.clip.json'):
+            for x in (path, path + '.txt', path + '.clip.json', path + '.crop.json'):
                 if os.path.exists(x):
                     os.remove(x)
     reasons = {}
@@ -321,11 +437,12 @@ def main():
     ap.add_argument('--count', type=int, default=40, help='usable GIFs wanted')
     ap.add_argument('--scan', type=int, default=250, help='pins scanned per query')
     ap.add_argument('--minutes', type=float, default=4, help='search time budget')
+    ap.add_argument('--images', action='store_true', help='photos for the overlay cards instead of GIFs')
     a = ap.parse_args()
     if a.request.strip().lower() == 'looksism':
         raise SystemExit('looksism = pretty boy + chad + stacy together: gather each of those')
-    n = gather(a.request, a.dest, a.count, a.scan, a.minutes, log=lambda m: print(m, flush=True))
-    print(f'{n} usable GIFs in {a.dest}')
+    n = gather(a.request, a.dest, a.count, a.scan, a.minutes, log=lambda m: print(m, flush=True), images=a.images)
+    print(f'{n} usable {"photos" if a.images else "GIFs"} in {a.dest}')
 
 
 if __name__ == '__main__':

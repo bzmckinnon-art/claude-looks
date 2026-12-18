@@ -45,6 +45,16 @@ def gather(kw, count, work, minutes):
     return have()
 
 
+def gather_photos(kw, count, work, minutes):
+    """Pinterest photos for the overlay cards (user rule 2026-12-18: cards use images, not GIFs) into
+    work/<search>__img/. -> how many usable."""
+    dest = os.path.join(work, slug(kw) + '__img')
+    print(f'   "{kw}" photos for {count} cards:', flush=True)
+    subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw, '--images',
+                    '--dest', dest, '--count', str(count + 4), '--scan', '150', '--minutes', str(minutes)])
+    return len([f for f in os.listdir(dest) if f.endswith('.jpg')]) if os.path.isdir(dest) else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--style', required=True, help='REQUESTED EDIT as the customer typed it (a person, a category or a topic)')
@@ -193,6 +203,16 @@ def main():
         # how many GIFs each search needs: a story spreads its shots over several searches
         need = plan.get('gifs_by_keyword') if story_path else None
         need = need or {kw: shots for kw in plan['keywords']}
+        # overlay cards are photos: gather them first; the GIFs are then only needed for the clips (and for any
+        # card left without a photo)
+        cards_by_kw = {}
+        for s in plan['slots']:
+            for c in s.get('cards', []):
+                cards_by_kw[c['keyword']] = cards_by_kw.get(c['keyword'], 0) + 1
+        for kw, nc in cards_by_kw.items():
+            got = gather_photos(kw, nc, work, a.fetch_minutes)
+            if kw in need:
+                need[kw] = max(need[kw] - min(nc, got), 1)
         fallback = plan.get('kw_fallback') or {}
         short = {}
         for kw, cnt in need.items():

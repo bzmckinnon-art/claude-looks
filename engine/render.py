@@ -240,6 +240,17 @@ def pool_for(clips_dir, kw):
     return sorted(os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(VIDEO_EXT))
 
 
+IMG_DIR = '__img'   # <clips>/<search>__img/: photos for the overlay cards (user rule 2026-12-18: cards use images)
+
+
+def photos_for(clips_dir, kw):
+    d = os.path.join(clips_dir, slug(kw) + IMG_DIR)
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, f) for f in os.listdir(d)
+                  if f.endswith('.jpg') and os.path.exists(os.path.join(d, f + '.crop.json')))
+
+
 def cast(plan, clips_dir, report):
     """Assign a clip + window to every slot and card, in timeline order."""
     fps = plan['fps']
@@ -277,6 +288,18 @@ def cast(plan, clips_dir, report):
             u.update(path=leader['path'], src_start=st, crop=leader['crop'], src_fps=leader['src_fps'], src_n=leader['src_n'], reuse=0,
                      same_as_leader=True)
             continue
+        if u['kind'] == 'card':
+            # overlay cards are photos (a fresh one for every card; the least recently used once all are used)
+            ph = photos_for(clips_dir, u['kw'])
+            if ph:
+                fresh = [p for p in ph if p not in history]
+                p = fresh[0] if fresh else min(ph, key=lambda q: history[q][-1][0])
+                c = json.load(open(p + '.crop.json'))
+                history.setdefault(p, []).append((k, 0))
+                u.update(path=p, src_start=0, crop=(c['side'], c['x'], c['y']), src_fps=1, src_n=1, still=True,
+                         reuse=len(history[p]) - 1)
+                continue
+            report.append(f'  card at frame {u["start"]}: no photo for "{u["kw"]}", a GIF is used')
         # a story search with too few GIFs borrows from its wider backup search (plan kw_fallback), own GIFs first
         fb = (plan.get('kw_fallback') or {}).get(u['kw'])
         pool = [p for p in pool_for(clips_dir, u['kw']) + (pool_for(clips_dir, fb) if fb else []) if p not in bad]
@@ -366,8 +389,12 @@ class Source:
         side, x, y = u['crop']
         # decode only the source frames this use shows (cropped), never the whole GIF
         self.n_src = u['src_n']
-        need = {self._idx(u, k, fps) % self.n_src for k in range(u['n'] + 1)}
-        self.frames, _ = read_all(u['path'], keep=need, crop=(side, x, y))
+        if u.get('still'):   # a photo (overlay card): one frame, full resolution
+            im = cv2.imread(u['path'], cv2.IMREAD_COLOR)
+            self.frames = {0: im[y:y + side, x:x + side].copy()} if im is not None else {}
+        else:
+            need = {self._idx(u, k, fps) % self.n_src for k in range(u['n'] + 1)}
+            self.frames, _ = read_all(u['path'], keep=need, crop=(side, x, y))
         if not self.frames:
             raise RuntimeError(f"could not decode {u['path']}")
         self.u, self.fps, self.size, self.do_grade = u, fps, size, do_grade
@@ -841,8 +868,10 @@ def main():
         report.append(f"  {tag:7} [{r['cut_on']:8}] f{u['start']:4d} +{u['n']:3d}  {u['kw']:12} {os.path.basename(u['path'])}"
                       f" @src{u['src_start']}" + (f" (reuse {u['reuse']}, other moment)" if u['reuse'] else ''))
     print('\n'.join(report))
-    distinct = len({u['path'] for u in uses})
-    print(f"clips: {len(slot_uses)} slots + {len(card_uses)} cards = {len(uses)} shots from {distinct} different GIFs")
+    distinct = len({u['path'] for u in uses if not u.get('still')})
+    photos = len({u['path'] for u in uses if u.get('still')})
+    print(f"clips: {len(slot_uses)} slots + {len(card_uses)} cards = {len(uses)} shots from {distinct} different GIFs"
+          + (f" + {photos} different photos (cards)" if photos else ''))
     if text:
         print(f"text ({text['style']}): " + ' / '.join(tlines))
     for _, c0, c1, joined in caps:
