@@ -90,7 +90,7 @@ Inspiration edits are read for their style only; their captions are never reused
   card is in by 60% of the stretch and the stack stays to the frame before the drop. A set never starts within 1 s of
   an earlier drop. That frame is smeared, the drop frame is a hard cut to a new clip. In every style, every clear drop
   gets one held clip through its bass-less stretch (it starts on a real hit where the stretch starts).
-* **Body:** a cut on every main beat with a real hit (section 5), about 1.6-2.3 cuts/s.
+* **Body:** a cut on every main beat with a real hit (section 5): one steady pulse, about 1.1-2.1 cuts/s depending on the tempo.
 * **Ghost-in (gio edit):** every new clip comes in soft and ghosted on its hit frame, sharp right after; cards ghost in
   one frame before their hit. No directional streaks, no shake, no zoom punches. The picture never fades; only the
   song fades out over its last 2 s.
@@ -118,13 +118,22 @@ or watermark, no collage, no duplicate re-posts with stickers/filters) and cropp
 * **Cuts on the main beats, only on real hits (customer rules 2026-12-15 / 2026-12-18, every style but Genetics):**
   the engine finds the song's real hits the way a person hears them (`detectHits`: loudness-weighted spectral flux
   below 3 kHz, so kicks, 808s, snares and claps count and hi-hat/shaker ticks don't), plus bass onsets a drop starts
-  on. It then cuts like a skilled editor (`selectCuts`, dynamic programming over those hits): about one cut per beat
-  (target shot one beat, 0.40-0.65 s; shots 0.30-1.3 s), preferring the strong hits and the ones with a snare/clap
-  crack and the ones on the beat; a hit with a clearly stronger one within 0.2 s (a ghost, flam or in-between tick) is
-  never a cut; every drop is a
-  forced hard cut. "Hit the beats, but not too many": about 1.6-2.3 cuts/s (the old "a cut on every hit" was ~2.7/s,
-  too many). No cut ever lands on an empty grid beat. Genetics keeps its own rules (a cut or card on every hit).
-* **Tempo:** found by the engine (only used to group hits; cuts follow the real hits, never the grid); a customer can still give it in the notes (“120 bpm”). Never guess a tempo override for a customer song.
+  on. It then cuts like a skilled editor (`selectCuts`, dynamic programming over those hits), the way the reference
+  editors cut (d50: one cut on every main beat, a steady pulse locked to the kick/snare backbone):
+  - **The pulse** = the song's own beat (tempo + phase measured from the song, never forced), folded into 0.40-0.95 s
+    per beat (a 160 BPM reading counts 80; a slow 80 BPM song is cut on its beat, NOT on half beats). If the song's
+    strong hits sit between the measured grid lines, the pulse is the grid shifted by half a beat.
+  - **One cut per pulse beat that has a real hit** (target shot one beat; 2 beats where a beat has no real hit - nothing
+    is invented); shots >= 0.30 s.
+  - **Off-beat hits:** the steadier the song (how strongly its hits sit on the pulse), the more an off-beat hit costs.
+    On a steady song a loud off-beat accent between two beats is skipped (d50's intro accents); on a loose/syncopated
+    song the strongest hits still decide; a hit in a gap where the pulse beats on both sides are empty is free to be cut.
+  - Strong hits and hits with a snare/clap crack win; a hit with a clearly stronger one within 0.2 s (a ghost, flam or
+    in-between tick) is never a cut; every drop is a forced hard cut.
+  "Hit all the good beats, not too many, not too fast or slow": ~1.2/s at 80 BPM, ~1.5/s at 90, up to ~2/s at 120+
+  (the old half-beat target cut d50 at 1.9/s with 37 % of the cuts off the pulse). No cut ever lands on an empty grid
+  beat. Genetics keeps its own rules (a cut or card on every hit).
+* **Tempo:** found by the engine (it sets the pulse the cuts follow, but every cut is still on a real hit, never on the grid itself); a customer can still give it in the notes (“120 bpm”). Never guess a tempo override for a customer song.
 * **End:** only the song fades out (last 2 s); the picture never fades.
   A beat always wins over a half or quarter cut. The shortest clip is 4 frames.
 * Slots tile the timeline with no gaps and no free frames.

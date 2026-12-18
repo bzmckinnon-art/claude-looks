@@ -415,62 +415,93 @@
   }
 
   /**
-   * selectCuts(hits, hr, P, { start, end, forced, holds, ...CUT }) -> cut times (SPEC C, design/cuts.js).
-   * Cuts like a skilled editor: dynamic programming over the song's REAL hits only (nothing off-hit can be chosen).
-   * A cut on hit a scores ln(rel/0.8) + 0.5 x its snare/clap crack (hiRise), where rel = its strength against the hits
-   * within 2 s; a shot of length L costs 1.5 x ln(L / Lt)^2 with Lt = one beat (clamped 0.40-0.65 s).
-   * Shots 0.30-1.3 s. forced times (drops) always get a cut and are never jumped; holds = [a, b] spans with no cut
-   * inside (a held pre-drop clip, which may start <= 1 s before a, or at the start).
-   * hr: hiRise per hit (same order) or null.
+   * selectCuts(hits, hr, P, { start, end, forced, holds, beats, ...CUT }) -> cut times.
+   * Cuts like the reference editors (d50 / d51: one cut on every main beat, a steady pulse locked to the kick / snare
+   * backbone): dynamic programming over the song's REAL hits only (nothing off-hit can ever be chosen).
+   * PULSE: b = the song's own beat period P (analyzeAudio, never forced), folded into 0.40-0.95 s (a double-time
+   * reading counts its full beat, a half-time one its half). The pulse grid = analyzeAudio's beat lines (tempo + phase
+   * fitted over the whole song, each snapped to its transient) at that level. conf = how strongly the song's hits sit on
+   * that grid (strength^2-weighted mean cos of their phase: d51 0.65, d50 0.45, gio 0.37, ss 0.29, d49 0.13).
+   * A cut on hit a scores ln(rel/0.6) + 0.5 x its snare/clap crack (hiRise/6, clamped 0-1) - 8 x min(1, conf/0.7) x d^2,
+   * where rel = its strength against the hits within 2 s and d = its offset from the nearest pulse beat in beats
+   * (-0.5..0.5): on a steady song an off-beat hit has to be much stronger to win, on a loose / syncopated song (low
+   * conf) the strongest hits still decide. A shot of length L costs 1.5 x ln(L / b)^2 (one beat is the norm; a beat
+   * with no real hit is skipped, a 2-beat shot then costs 0.72). Shots >= 0.30 s; over max(1.3, 2b + 0.15) s only where
+   * the song gives no hit. forced times (drops) always get a cut and are never jumped; holds = [a, e] spans with no cut
+   * inside (a held pre-drop clip, which may start <= 1 s before a, or at the start). hr: hiRise per hit or null.
    */
-  // customer correction 2026-12-18 ("cut on all the good beats, just on all the beats ... but not too many"): target
-  // shot = ONE beat (clamp 0.40-0.65 s; a half-time tempo reading counts its half beat), shots 0.30-1.3 s, hits down to
-  // 0.4 x median count: every main beat with a real hit gets a cut, in-between ghost / flam / off-beat hits are skipped
-  const CUT = { floor: 0.4, Lmin: 0.255, Lmax: 1.3, theta: 0.8, lam: 1.5, tf: 1.0, beta: 0.5, win: 2.0, endTol: 0.5, LtLo: 0.40, LtHi: 0.65, nms: 0.2, nmsRatio: 1.15, beatB: 0.4 };
+  // beats fixer 2026-12-18 (customer: "hit all the good beats but not too many", "not super fast nor super slow"):
+  // the old target of HALF a beat on slow songs (P > 0.65 s) cut d50 at 1.9/s, 37 % of the cuts off the pulse;
+  // measured on the 5 reference edits (d49 d50 d51 gio ss), F1 vs the editors' cuts 0.45 -> 0.53, d50 0.46 -> 0.59
+  const CUT = { floor: 0.4, Lmin: 0.30, Lmax: 1.3, theta: 0.6, beta: 0.5, win: 2.0, endTol: 0.5, nms: 0.2, nmsRatio: 1.15,
+    pLo: 0.40, pHi: 0.95, lamL: 1.5, lamPh: 8, confSat: 0.7 };
   function selectCuts(hits, hr, P, opt = {}) {
     const o = { ...CUT, ...opt }, start = o.start || 0, end = o.end, holds = o.holds || [];
     // a forced time too close to the start for a shot (e.g. a bass entry at 0.40 s with a 0.5 s min shot) can't be cut
     const forced = (o.forced || []).filter(f => f >= start + o.Lmin - 1e-6 && f <= end - 0.13);
-    const beat = P > o.LtHi ? P / 2 : P;
-    const Lt = Math.min(Math.max(beat, o.LtLo), o.LtHi) * o.tf;
-    const inHold = (t) => holds.some(([a, b]) => t > a + 1e-3 && t < b - 1e-3);
+    let b = P; while (b > o.pHi) b /= 2; while (b < o.pLo) b *= 2;   // the pulse
+    const Lmax = Math.max(o.Lmax, 2 * b + 0.15);
+    const inHold = (t) => holds.some(([a, e]) => t > a + 1e-3 && t < e - 1e-3);
     const isForced = (t) => forced.some(f => Math.abs(f - t) < 0.02);
-    const medAll = median((o.ref || hits).map(h => h.strength)) || 1;   // the song's median (the pool may be merged)
+    const R = o.ref || hits;                                       // the song's full hit list (the pool may be merged)
+    const medAll = median(R.map(h => h.strength)) || 1;
     // a hit with a stronger one within 0.2 s is a ghost / flam / in-between hit: never a cut (the stronger one is);
-    // 0.2 not 0.25: at 120+ BPM the 8th notes are 0.25 s apart and both can be real beats
-    // (any stronger hit counts, even one that can't be cut itself - near the end, in a hold - or is itself a flam of a
-    // still stronger hit: cutting the weak one next to it reads as a late / early cut either way); >15 % stronger
-    // o.ref = the song's full hit list (the pool may already have merged flams away or cut off the tail)
-    const local = (i) => isForced(hits[i].t) || !(o.ref || hits).some(q => Math.abs(q.t - hits[i].t) > 1e-3 && Math.abs(q.t - hits[i].t) <= o.nms
+    // 0.2 not 0.25: at 120+ BPM the 8th notes are 0.25 s apart and both can be real beats; >15 % stronger
+    const local = (i) => isForced(hits[i].t) || !R.some(q => Math.abs(q.t - hits[i].t) > 1e-3 && Math.abs(q.t - hits[i].t) <= o.nms
       && q.strength > hits[i].strength * o.nmsRatio);
     const idx = hits.map((h, i) => i).filter(i => local(i) && (hits[i].strength >= o.floor * medAll || isForced(hits[i].t))
       && hits[i].t >= start + o.Lmin && hits[i].t <= end - 0.13 && !inHold(hits[i].t));
     const rel = hits.map(h => h.strength / (median(hits.filter(q => Math.abs(q.t - h.t) < o.win).map(q => q.strength)) || 1));
-    // a hit ON the song's beat grid is a main beat (customer: "cut on all the beats"): it wins over an off-beat hit
-    const bts = o.beats || [];
-    const onBeat = (t) => { let lo = 0, hi = bts.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (bts[m] < t) lo = m + 1; else hi = m; }
-      return bts.length > 0 && Math.min(Math.abs(bts[lo] - t), lo ? Math.abs(bts[lo - 1] - t) : 9) <= 0.05; };
+    // the pulse grid at level b (half beats added for a double-time pulse; for a half-time pulse the stronger parity)
+    const B = o.beats || [];
+    let G = B;
+    if (b < P * 0.75) { G = []; B.forEach((t, k) => { G.push(t); if (k + 1 < B.length) G.push((t + B[k + 1]) / 2); }); }
+    else if (b > P * 1.5) {
+      const sumAt = (par) => R.reduce((acc, h) => acc + (B.some((t, k) => k % 2 === par && Math.abs(t - h.t) < 0.06) ? h.strength : 0), 0);
+      const par = sumAt(0) >= sumAt(1) ? 0 : 1; G = B.filter((t, k) => k % 2 === par);
+    }
+    const dIn = (Gx, t) => { let lo = 0, hi = Gx.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (Gx[m] < t) lo = m + 1; else hi = m; }
+      let d = t - Gx[lo]; if (lo && Math.abs(t - Gx[lo - 1]) < Math.abs(d)) d = t - Gx[lo - 1];
+      return Math.max(-0.5, Math.min(0.5, d / b)); };
+    const confOf = (Gx) => { let re = 0, sw = 0; for (const h of R) { const w = h.strength * h.strength; re += w * Math.cos(2 * Math.PI * dIn(Gx, h.t)); sw += w; }
+      return re / (sw || 1); };
+    let conf = 0;
+    if (G.length > 4) {
+      // the grid's phase can sit on the off-beats (the song's strong hits fall between its lines): then the pulse is the
+      // grid shifted by half a pulse beat - whichever of the two the song's hits lock to
+      const Gs = G.slice(1).map((t, k) => (t + G[k]) / 2);
+      const c0 = confOf(G), c1 = confOf(Gs);
+      if (c1 > c0) G = Gs;
+      conf = Math.max(0, c0, c1);
+    }
+    const dOf = (t) => dIn(G, t);
+    // an off-pulse hit only pays its phase cost next to a pulse beat that has a real hit of its own (it would be a cut
+    // between two beats); with both neighbouring pulse beats empty (a gap in the pattern) the real hit is the beat
+    const onT = idx.map(i => hits[i].t).filter(t => Math.abs(dOf(t)) <= 0.15);
+    const filled = (g) => onT.some(t => Math.abs(t - g) <= 0.15 * b);
+    const rival = (t) => { const d = dOf(t) * b, g0 = t - d; return Math.abs(d) <= 0.15 * b || filled(g0) || filled(g0 + Math.sign(d) * b); };
+    const phW = o.lamPh * Math.min(1, conf / o.confSat);
     const N = idx.length, best = new Float64Array(N).fill(-1e9), prev = new Int32Array(N).fill(-1), T = idx.map(i => hits[i].t);
-    const holdEnd = (a, b) => holds.some(([s, e]) => a <= s + 1e-3 && a >= s - 1.0 - 1e-3 && Math.abs(b - e) < 0.02);   // base starts <= 1 s before the hold
+    const holdEnd = (a, e) => holds.some(([s, z]) => a <= s + 1e-3 && a >= s - 1.0 - 1e-3 && Math.abs(e - z) < 0.02);   // base starts <= 1 s before the hold
     for (let a = 0; a < N; a++) {
       const i = idx[a];
       const g = isForced(T[a]) ? 100 : Math.log(rel[i] / o.theta) + o.beta * Math.min(1, Math.max(0, (hr ? hr[i] || 0 : 0) / 6))
-        + (onBeat(T[a]) ? o.beatB : 0);
-      const tryFrom = (tp, v, b) => {
+        - (G.length > 4 && rival(T[a]) ? phW * dOf(T[a]) ** 2 : 0);
+      const tryFrom = (tp, v, pi) => {
         const L = T[a] - tp; if (L < o.Lmin) return;
         const held = holdEnd(tp, T[a]);
         if (forced.some(f => f > tp + 0.02 && f < T[a] - 0.02)) return;     // never skip a forced cut
         // a shot over Lmax only where the song gives no hit to cut on (heavy penalty: any real hit inside wins)
-        const over = !held && L > o.Lmax ? 20 + 20 * (L - o.Lmax) : 0;
-        const sc = v + g - over - (held ? 0 : o.lam * Math.log(L / Lt) ** 2);
-        if (sc > best[a]) { best[a] = sc; prev[a] = b; }
+        const over = !held && L > Lmax ? 20 + 20 * (L - Lmax) : 0;
+        const sc = v + g - over - (held ? 0 : o.lamL * Math.log(L / b) ** 2);
+        if (sc > best[a]) { best[a] = sc; prev[a] = pi; }
       };
       tryFrom(start, 0, -1);
-      for (let b = a - 1; b >= 0; b--) if (best[b] > -1e8) tryFrom(T[b], best[b], b);
+      for (let q = a - 1; q >= 0; q--) if (best[q] > -1e8) tryFrom(T[q], best[q], q);
     }
-    // the last shot runs to the end of the video: longer than a beat costs like any shot (no free 1.8 s tail over beats)
+    // the last shot runs to the end of the video: longer than a beat costs like any shot
     const tailCost = (a) => { const L = end - T[a];
-      return (L > Lt ? o.lam * Math.log(L / Lt) ** 2 : 0) + (L <= o.Lmax + o.endTol ? 0 : 20 + 20 * (L - o.Lmax - o.endTol)); };
+      return (L > b ? o.lamL * Math.log(L / b) ** 2 : 0) + (L <= Lmax + o.endTol ? 0 : 20 + 20 * (L - Lmax - o.endTol)); };
     const cand = [...Array(N).keys()].filter(a => best[a] > -1e8);
     let a = cand.length ? cand.reduce((p, q) => (best[q] - tailCost(q) > best[p] - tailCost(p) ? q : p)) : -1;
     const out = [];
