@@ -86,8 +86,10 @@ Inspiration edits are read for their style only; their captions are never reused
 * **Before a drop (or in a no-drop song's clear intro):** one base clip held to the drop. Cards: still photos, square,
   0.62-0.66 of the square wide, tilts alternating ±2-5°, ∓10-14°, ±13-17°, centred over the face. PEEL mode (enough
   hits): the cards come in during the first ~45% of the stretch, the top cards peel back off on later hits, card 1 fades
-  over 6-10 frames, the base is alone >= 0.2 s; HOLD mode: the stack stays to the frame before the drop. That frame is
-  smeared, the drop frame is a hard cut to a new clip.
+  over 6-10 frames, the base is alone >= 0.2 s (with just one clean hit to peel on: 2 cards, 1 peel); HOLD mode: every
+  card is in by 60% of the stretch and the stack stays to the frame before the drop. A set never starts within 1 s of
+  an earlier drop. That frame is smeared, the drop frame is a hard cut to a new clip. In every style, every clear drop
+  gets one held clip through its bass-less stretch (it starts on a real hit where the stretch starts).
 * **Body:** a cut on every main beat with a real hit (section 5), about 1.6-2.3 cuts/s.
 * **Ghost-in (gio edit):** every new clip comes in soft and ghosted on its hit frame, sharp right after; cards ghost in
   one frame before their hit. No directional streaks, no shake, no zoom punches. The picture never fades; only the
@@ -118,7 +120,8 @@ or watermark, no collage, no duplicate re-posts with stickers/filters) and cropp
   below 3 kHz, so kicks, 808s, snares and claps count and hi-hat/shaker ticks don't), plus bass onsets a drop starts
   on. It then cuts like a skilled editor (`selectCuts`, dynamic programming over those hits): about one cut per beat
   (target shot one beat, 0.40-0.65 s; shots 0.30-1.3 s), preferring the strong hits and the ones with a snare/clap
-  crack; a hit with a stronger one within 0.2 s (a ghost, flam or in-between tick) is never a cut; every drop is a
+  crack and the ones on the beat; a hit with a clearly stronger one within 0.2 s (a ghost, flam or in-between tick) is
+  never a cut; every drop is a
   forced hard cut. "Hit the beats, but not too many": about 1.6-2.3 cuts/s (the old "a cut on every hit" was ~2.7/s,
   too many). No cut ever lands on an empty grid beat. Genetics keeps its own rules (a cut or card on every hit).
 * **Tempo:** found by the engine (only used to group hits; cuts follow the real hits, never the grid); a customer can still give it in the notes (“120 bpm”). Never guess a tempo override for a customer song.
