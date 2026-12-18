@@ -33,7 +33,7 @@ def gather(kw, count, work, minutes):
     # own process: the face + text detectors it loads are freed before the render starts
     dest = os.path.join(work, slug(kw))
     # no tight cap: keep plenty of spares (at least double), a GIF can pass vetting and still be too short for its
-    # shot (a whole Split bar, a close-up), and more GIFs means more choice for every shot
+    # shot (a close-up), and more GIFs means more choice for every shot
     want = max(count * 2, count + 8)
     run = lambda scan, mins: subprocess.run([sys.executable, '-u', os.path.join(ENGINE, 'fetch_pinterest.py'), '--request', kw,
                                              '--dest', dest, '--count', str(want), '--scan', scan, '--minutes', str(mins)])
@@ -58,7 +58,7 @@ def gather_photos(kw, count, work, minutes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--style', required=True, help='REQUESTED EDIT as the customer typed it (a person, a category or a topic)')
-    ap.add_argument('--edit', default='overlay', choices=['basic', 'overlay', 'genetics', 'dissolve', 'split'],
+    ap.add_argument('--edit', default='overlay', choices=['basic', 'overlay', 'genetics', 'dissolve'],
                     help='edit style picked on the order form')
     ap.add_argument('--song', required=True)
     ap.add_argument('--text', default='')

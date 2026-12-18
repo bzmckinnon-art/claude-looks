@@ -99,16 +99,9 @@
       unit: 'beat', burst: true, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
       alternate: false, singleSubject: false, style: 'dissolve',
     },
-    split: {
-      label: 'Split',
-      desc: 'Transition edit (inspiration edit "split"): a new clip on every beat, a slow zoom-in at the start, at most '
-        + '3 hard split screens on the song\'s biggest beats, hard cuts in between. No flashes, no other zooms.',
-      unit: 'beat', burst: false, flurry: false, hold: false, intro: false, midCards: false, transition: 'per-slot',
-      alternate: false, singleSubject: false, style: 'split',
-    },
   };
   // Styles shown on the order form, in order. 'overlay' is the card style (overlay / muse by request).
-  const STYLES = ['basic', 'overlay', 'genetics', 'dissolve', 'split'];
+  const STYLES = ['basic', 'overlay', 'genetics', 'dissolve'];
   // Genetics chapters ("devices"), in story order.
   const STORY = ['hook', 'ladder', 'eyes', 'cards', 'panels', 'outro'];
 
@@ -704,69 +697,6 @@
     slots[slots.length - 1].zoom = [1.0, 1.12];
   }
 
-  function decorateSplit(slots, cuts, beats, fps, P, pace, hitAt) {
-    // Matched to the Split inspiration edit (e3): a NEW GIF on every cut (no jump cuts, no punch-ins, no zooms).
-    //  - start: a slow zoom-in from a small box that lands exactly ON a beat (the first beat at least half a second
-    //    in), then that clip holds until the next beat; the beats the zoom grows through are its own motion.
-    //  - no flashes; at most 3 hard split screens, only on the song's biggest beats (the strongest hits, a bar apart). The split: the
-    //    new clip snaps into one half ON the beat, then the whole frame a third of a beat later (left, right, top).
-    //  - every other beat: a hard cut.
-    // 1) the slow zoom-in: merge the opening clips until the landing beat
-    const minZoom = Math.round(0.5 * fps);
-    if (slots[0].cards.length || cuts[0].kind === 'intro') {
-      // a card-stack intro (lots of overlays) opens the edit: the zoom-in grows only until its first card, nothing merges
-      const first = slots[0].cards.length ? slots[0].cards[0].start_frame : slots[0].frames;
-      slots[0].trans = 'zoomin'; slots[0].trans_frames = Math.max(2, Math.min(minZoom, first - 1, slots[0].frames - 1));
-      slots.forEach((sl, k) => { delete sl.zoom; delete sl.group; delete sl.jump; if (k) { sl.trans = 'cut'; sl.trans_frames = 0; } });
-      return accents(slots, cuts, fps, P, hitAt);
-    }
-    let land = 1;
-    while (land < slots.length - 2 && slots[land].start_frame < minZoom && !slots[land].cards.length) land++;
-    if (land > 1) {
-      const covered = slots.slice(1, land).map(sl => sl.start_frame);
-      slots.splice(1, land - 1); cuts.splice(1, land - 1);
-      slots[0].end_frame = slots[1].start_frame; slots[0].frames = slots[0].end_frame - slots[0].start_frame;
-      slots[0].dur_s = +(slots[0].frames / fps).toFixed(4);
-      slots[0].covered_frames = covered;       // beats inside the zoom (QA: the zoom's growth hits them)
-    }
-    // the zoomed clip holds one beat after landing: drop the cut on the landing beat, keep the landing as a hit
-    const z = slots[0];
-    if (slots.length > 3 && !slots[1].cards.length) {
-      z.zoom_land_frame = slots[1].start_frame;
-      z.trans_frames = slots[1].start_frame;   // grows from frame 0 and is full size exactly on the landing beat
-      z.end_frame = slots[1].end_frame; z.frames = z.end_frame - z.start_frame;
-      z.dur_s = +(z.frames / fps).toFixed(4);
-      slots.splice(1, 1); cuts.splice(1, 1);
-    } else z.trans_frames = Math.max(2, z.frames - 1);
-    z.trans = 'zoomin';
-    slots.forEach((sl, k) => { sl.slot = k + 1; delete sl.zoom; delete sl.group; delete sl.jump; if (k) { sl.trans = 'cut'; sl.trans_frames = 0; } });
-    accents(slots, cuts, fps, P, hitAt);
-  }
-
-  function accents(slots, cuts, fps, P, hitAt) {
-    // 2) the strongest moments, spread out
-    const pick = (cands, max, gapBeats, taken) => {
-      const out = [];
-      cands.sort((x, y) => y.h - x.h || x.k - y.k);
-      for (const c of cands) {
-        if (out.length >= max) break;
-        const f = slots[c.k].start_frame;
-        if ([...out, ...taken].some(o => Math.abs(slots[o.k].start_frame - f) < gapBeats * P * fps - 1)) continue;
-        out.push(c);
-      }
-      return out;
-    };
-    const all = slots.map((sl, k) => ({ k, h: hitAt(cuts[k].q), down: cuts[k].kind === 'downbeat' })).filter(c => c.k > 0);
-    // no flashes in Split (user, 2026-12-14)
-    const flashes = [];
-    const third = Math.max(3, Math.round(P / 3 * fps));
-    // splits only on the song's biggest beats: the 3 strongest hits (well above the song's usual beat), a bar apart
-    const splits = pick(all.filter(c => c.h >= 1.2 && slots[c.k].frames - 2 >= 3 && slots[c.k - 1].frames >= 3), 3, 4, []);
-    flashes.forEach(c => { const sl = slots[c.k]; sl.trans = 'flash'; sl.trans_frames = Math.max(2, Math.min(8, sl.frames - 1)); });
-    const wipes = ['split_v', 'split_v2', 'split_h'];
-    splits.sort((x, y) => x.k - y.k).forEach((c, i) => { const sl = slots[c.k]; sl.trans = wipes[i % 3]; sl.trans_frames = Math.min(third, sl.frames - 2); });
-  }
-
   /**
    * buildPlan({ analysis, type, keywords, fps=30, targetSeconds, fadeSeconds=2, text, textStyle='normal', seed=1 })
    * Returns a plan whose slots tile the timeline with no gaps. Every slot boundary and every card
@@ -781,7 +711,7 @@
     const type = EDIT_TYPES[o.type] ? o.type : 'overlay';
     // Overlay cards come with the Overlay style (and its overlay / muse / versus / rapid types) on EVERY song, any
     // tempo (user, 2026-12-15: the tempo rule is gone). Where they go is decided by the song: cards only on its best
-    // beats (hitAt below). Styles without cards of their own (Basic, Genetics, Dissolve, Split) get none.
+    // beats (hitAt below). Styles without cards of their own (Basic, Genetics, Dissolve) get none.
     // o.overlays (what the customer asked for, in the notes or through an inspiration edit) wins:
     // 'heavy' = card stacks on every bar, 'normal' = the type's own cards, 'none' = no cards.
     const baseHasCards = !!(EDIT_TYPES[type].intro || EDIT_TYPES[type].midCards);
@@ -1191,8 +1121,6 @@
       });
     } else if (T.style === 'dissolve') {
       decorateDissolve(slots, cuts, beats, fps, rand, hitAt);
-    } else if (T.style === 'split') {
-      decorateSplit(slots, cuts, beats, fps, P, o.pace, hitAt);
     } else if (T.style === 'genetics') {
       captions = decorateStory(slots, cuts, chapters, capLines, fps, endFrame, hitAt, !!(o.story && o.story.chapters));
     }
@@ -1212,7 +1140,7 @@
     const cardCount = slots.reduce((n, s) => n + s.cards.length, 0);
     // coverage QA: every beat inside the video must have a cut, a card or the intro clear on its frame
     const hitFrames = new Set();
-    slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); if (s.zoom_land_frame != null) hitFrames.add(s.zoom_land_frame); (s.covered_frames || []).forEach(f => hitFrames.add(f)); });
+    slots.forEach((s, k) => { if (k > 0) hitFrames.add(s.start_frame); s.cards.forEach(c => hitFrames.add(c.start_frame)); if (s.intro_clear_frame != null) hitFrames.add(s.intro_clear_frame); });
     // in hit mode a beat with no hit inside a card stack is held (the stack's cards are on the hits around it)
     const heldF = [];
     slots.forEach(s => { if (s.overlay === 'stack') heldF.push([s.start_frame, s.end_frame]); });
@@ -1233,11 +1161,11 @@
       ? { content: String(o.text).replace(/\r/g, '').trim(), style: textStyle, start_frame: 0, end_frame: endFrame }
       : null;
     if (captions) captions.forEach(c => { c.style = textStyle; });
-    // GIFs needed for no repeats: a split-style group (jump cuts) or a panel pair counts as its clips
-    const gifsNeeded = slots.reduce((n, sl) => n + (sl.jump ? 0 : 1) + (sl.second ? 1 : 0) + sl.cards.length, 0);
+    // GIFs needed for no repeats: a panel pair counts as its two clips
+    const gifsNeeded = slots.reduce((n, sl) => n + 1 + (sl.second ? 1 : 0) + sl.cards.length, 0);
     const gifsByKw = {};
     const addKw = (k) => { gifsByKw[k] = (gifsByKw[k] || 0) + 1; };
-    slots.forEach(sl => { if (!sl.jump) addKw(sl.keyword); if (sl.second) addKw(sl.second.keyword); sl.cards.forEach(c => addKw(c.keyword)); });
+    slots.forEach(sl => { addKw(sl.keyword); if (sl.second) addKw(sl.second.keyword); sl.cards.forEach(c => addKw(c.keyword)); });
     return {
       version: 2,
       edit_type: type,

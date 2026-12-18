@@ -262,15 +262,6 @@ def cast(plan, clips_dir, report):
         if nxt and nxt.get('trans') in OVERLAP_TRANS:   # this clip keeps playing under the next one's transition
             n += nxt.get('trans_frames', 0)
         u = {'kind': 'slot', 'ref': s, 'kw': s['keyword'], 'start': s['start_frame'], 'n': n, 'layout': s.get('layout', 'full')}
-        if s.get('jump'):
-            u['jump'] = s['jump']
-        if s.get('group') is not None and not s.get('jump'):   # split style: the whole bar comes from this one GIF
-            grp = [x for x in slots if x.get('group') == s['group']]
-            span = grp[-1]['end_frame'] - s['start_frame'] + int(round(JUMP_S * fps)) * (len(grp) - 1)
-            last_next = slots[slots.index(grp[-1]) + 1] if slots.index(grp[-1]) + 1 < len(slots) else None
-            if last_next and last_next.get('trans') in OVERLAP_TRANS:
-                span += last_next.get('trans_frames', 0)
-            u['n_group'] = span
         uses.append(u)
         if s.get('second'):
             uses.append({'kind': 'second', 'ref': s, 'kw': s['second']['keyword'], 'start': s['start_frame'], 'n': n,
@@ -279,15 +270,8 @@ def cast(plan, clips_dir, report):
             uses.append({'kind': 'card', 'ref': c, 'kw': c['keyword'], 'start': c['start_frame'],
                          'n': c['end_frame'] - c['start_frame'], 'layout': 'full'})
     uses.sort(key=lambda u: (u['start'], u['kind'] != 'slot', u['kind'] != 'second'))
-    leader = None
     cache, bad, history = {}, set(), {}
     for k, u in enumerate(uses):
-        if u['kind'] == 'slot' and u.get('jump') and leader and leader.get('group_ok'):
-            # punch-in jump cut: the same GIF a little further on
-            st = leader['src_start'] + int(round((u['start'] - leader['start'] + u['jump'] * JUMP_S * fps) / fps * leader['src_fps']))
-            u.update(path=leader['path'], src_start=st, crop=leader['crop'], src_fps=leader['src_fps'], src_n=leader['src_n'], reuse=0,
-                     same_as_leader=True)
-            continue
         if u['kind'] == 'card':
             # overlay cards are photos (a fresh one for every card; the least recently used once all are used)
             ph = photos_for(clips_dir, u['kw'])
@@ -312,8 +296,7 @@ def cast(plan, clips_dir, report):
         if u['kind'] == 'second':   # the other panel: never the same GIF as its partner
             order = [p for p in order if p != u['owner'].get('path')] or order
         pick = None
-        tries = [u['n_group'], u['n']] if u.get('n_group') else [u['n']]
-        for want in tries:
+        for want in [u['n']]:
             for p in order:
                 if p not in cache:
                     cache[p] = Clip(p)
@@ -326,7 +309,6 @@ def cast(plan, clips_dir, report):
                 if w:
                     pick = (p, w); break
             if pick:
-                u['group_ok'] = bool(u.get('n_group')) and want == u['n_group']
                 break
         if not pick and u.get('layout') in CLOSE:   # no GIF sharp enough for a close-up: a normal face shot
             for p in order:
@@ -342,13 +324,10 @@ def cast(plan, clips_dir, report):
         history.setdefault(p, []).append((k, st))
         u['path'], u['src_start'], u['crop'], u['src_fps'], u['src_n'] = p, st, crop, cache[p].fps, cache[p].n
         u['reuse'] = len(history[p]) - 1
-        if u['kind'] == 'slot' and not u.get('jump'):
-            leader = u
     return uses
 
 
-OVERLAP_TRANS = ('dissolve', 'split_v', 'split_v2', 'split_h', 'slide')   # transitions that show the previous clip too
-JUMP_S = 0.15   # split style: each punch-in jump cut skips this far ahead in the GIF
+OVERLAP_TRANS = ('dissolve', 'slide')   # transitions that show the previous clip too
 
 
 # ------------------------------------------------------------------ pixels
@@ -668,9 +647,7 @@ def verify_cuts(path, plan):
             planned |= {c['start_frame'], c['end_frame']}
         if s.get('intro_clear_frame') is not None:
             planned.add(s['intro_clear_frame'])
-        if s.get('zoom_land_frame') is not None:
-            planned.add(s['zoom_land_frame'])
-    for s in plan['slots']:   # a transition's own frames are planned too (split wipes finish half a beat later)
+    for s in plan['slots']:   # a transition's own frames are planned too
         if s.get('trans') and s.get('trans_frames'):
             planned |= set(range(s['start_frame'], s['start_frame'] + s['trans_frames'] + 1))
     planned |= {f + 1 for f in planned}          # blurred whip-in frame -> sharp frame
@@ -809,17 +786,6 @@ def main():
                 prev = base(si - 1, f)
                 if t == 'dissolve':                # double exposure: the new clip melts in over the old one
                     sq = cv2.addWeighted(sq, 0.45 + 0.55 * p, prev, 0.55 - 0.55 * p, 0)
-                elif t in ('split_v', 'split_v2'):  # the new clip takes one half first, then the whole square
-                    out = prev.copy()
-                    if t == 'split_v':
-                        out[:, :S // 2] = sq[:, :S // 2]
-                    else:
-                        out[:, S // 2:] = sq[:, S // 2:]
-                    sq = out
-                elif t == 'split_h':
-                    out = prev.copy()
-                    out[:S // 2] = sq[:S // 2]
-                    sq = out
                 elif t == 'slide':                 # slides in from the right with a slanted edge
                     sq = slide(prev, sq, e, S)
             elif t == 'fadein':
@@ -829,14 +795,6 @@ def main():
                 sq = cv2.addWeighted(sq, 1 - w, np.full_like(sq, 255), w, 0)
             elif t == 'dip':                       # dark dip that lifts into the clip
                 sq = (sq.astype(np.float32) * (0.25 + 0.75 * e)).astype(np.uint8)
-            elif t == 'zoomin':                    # grows out of black from a small box
-                sc = 0.42 + 0.58 * e
-                n = max(2, int(S * sc))
-                small = cv2.resize(sq, (n, n), interpolation=cv2.INTER_AREA)
-                out = np.zeros_like(sq)
-                o0 = (S - n) // 2
-                out[o0:o0 + n, o0:o0 + n] = small
-                sq = out
         # cards
         active = [c for c in card_uses if c['start'] <= f < c['start'] + c['n']]
         for c in card_uses:
