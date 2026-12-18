@@ -109,13 +109,15 @@ and can turn cards off when it has none. Notes always win over the inspiration.
   each beat snapped to its real transient (±30 ms), bar downbeats, and off-beat hit flags.
 * Cut frame = `round((beat_time − audio_start) × fps)`, computed from absolute times so there is no drift. Worst error is under half a frame (16.7 ms).
 * **Every beat in the video is hit:** each beat has a cut, a card or the intro change on its frame. `plan.js` refuses a plan that misses one.
-* **Every drum hit is hit (rule for every song a customer uploads, every style, 2026-12-15):** the engine finds the
-  song's real drum hits (`detectHits`: spectral-flux onsets, peak-picked against the local average) and EVERY hit,
-  weak ones included, gets a cut or a card on its exact frame, wherever it falls (beat, half beat or 16th), plus a cut
-  on every beat. Hits closer than the shortest clip (4 frames, a flam / roll) count as one. Inside a card stack the
-  cards take the hits and every beat in the stack gets a card too. `plan.js` refuses a plan that misses a hit or a
-  beat (drum hits hit N/N, beats hit N/N).
-* **Tempo:** found by the engine; when it is known (the notes say “116 bpm”, or `--bpm`), the beat grid follows it.
+* **Every real beat is hit, and nothing else (rule for every song a customer uploads, every style; 2026-12-15,
+  tightened 2026-12-18 after "you hit beats you made up"):** the engine finds the song's real hits the way a person
+  hears them (`detectHits`: loudness-weighted spectral flux below 3 kHz, so kicks, 808s, snares and claps count and
+  hi-hat/shaker ticks don't; each hit must stand out of the sound around it; quiet stretches use their softer hits).
+  EVERY one of those hits, weak ones included, gets a cut or a card on its exact frame, and NO cut or card goes
+  anywhere else: a tempo-grid beat with no hit on it gets no cut. Hits closer than the shortest clip (4 frames, a
+  flam) count as one. Stack bases, stack ends and cards are all on real hits. `plan.js` refuses a plan that misses a
+  hit. Checked against where human editors cut in the user's inspo TikToks.
+* **Tempo:** found by the engine (only used to group hits; cuts follow the real hits, never the grid); a customer can still give it in the notes (“120 bpm”). Never guess a tempo override for a customer song.
 * **End:** only the song fades out (last 2 s); the picture never fades.
   A beat always wins over a half or quarter cut. The shortest clip is 4 frames.
 * Slots tile the timeline with no gaps and no free frames.
