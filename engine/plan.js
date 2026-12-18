@@ -26,7 +26,11 @@ const samples = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 const analysisRaw = args.bpm ? E.analyzeAudio(samples, sr, { minBpm: +args.bpm - 3, maxBpm: +args.bpm + 3, preferLo: 0, preferHi: 999 })
   : E.analyzeAudio(samples, sr);
 // the song's real drum hits: in hit mode (Overlay / Basic) every strong one gets a cut or a card
-const analysis = { ...analysisRaw, hits: E.detectHits(samples, sr) };
+const hits = E.detectHits(samples, sr);
+// the song's big drops (bass returns after a break / intro) and section starts: card sets go right BEFORE a drop,
+// and every drop is a hard cut
+const dd = E.detectDrops(samples, sr, hits);
+const analysis = { ...analysisRaw, hits, drops: dd.drops, intro: dd.intro };
 if (args.bars) {   // how many one-bar story chapters this song has room for (story.py writes to fit)
   const bars = analysis.beats.filter(b => b.downbeat && b.t < analysis.duration - 2).length + 1;
   console.log(JSON.stringify({ bars, bpm: +(60 / analysis.period).toFixed(1), duration_s: +analysis.duration.toFixed(2) }));

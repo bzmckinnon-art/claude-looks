@@ -849,6 +849,8 @@ def main():
                 frozen = frozen[-3:]
                 live_cards[id(c)] = Source(c, fps, int(S * c['ref']['scale']), do_grade)
         frozen = [z for z in frozen if f < z[1]]
+        # every card leaves on its own end frame (pre-drop sets peel back off in reverse, the top card first)
+        live_cards = {key: s2 for key, s2 in live_cards.items() if f < s2.u['start'] + s2.u['n']}
         if not active:
             live_cards = {}
         sq = np.ascontiguousarray(sq)
