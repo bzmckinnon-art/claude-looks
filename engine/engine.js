@@ -426,7 +426,7 @@
   // customer correction 2026-12-18 ("cut on all the good beats, just on all the beats ... but not too many"): target
   // shot = ONE beat (clamp 0.40-0.65 s; a half-time tempo reading counts its half beat), shots 0.30-1.3 s, hits down to
   // 0.4 x median count: every main beat with a real hit gets a cut, in-between ghost / flam / off-beat hits are skipped
-  const CUT = { floor: 0.4, Lmin: 0.30, Lmax: 1.3, theta: 0.8, lam: 1.5, tf: 1.0, beta: 0.5, win: 2.0, endTol: 0.5, LtLo: 0.40, LtHi: 0.65, nms: 0.2, nmsRatio: 1.15, beatB: 0.4 };
+  const CUT = { floor: 0.4, Lmin: 0.255, Lmax: 1.3, theta: 0.8, lam: 1.5, tf: 1.0, beta: 0.5, win: 2.0, endTol: 0.5, LtLo: 0.40, LtHi: 0.65, nms: 0.2, nmsRatio: 1.15, beatB: 0.4 };
   function selectCuts(hits, hr, P, opt = {}) {
     const o = { ...CUT, ...opt }, start = o.start || 0, end = o.end, holds = o.holds || [];
     // a forced time too close to the start for a shot (e.g. a bass entry at 0.40 s with a 0.5 s min shot) can't be cut
