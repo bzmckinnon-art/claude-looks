@@ -708,7 +708,9 @@
     // analysis.drops may be detectDrops' whole result ({ drops, intro }) or its drops list (+ analysis.intro)
     if (analysis && analysis.drops && !Array.isArray(analysis.drops)) analysis = { ...analysis, drops: analysis.drops.drops || [], intro: analysis.drops.intro || analysis.intro || null };
     const startOnFirstBeat = o.start === 'beat';
-    const type = EDIT_TYPES[o.type] ? o.type : 'overlay';
+    // no type -> overlay (the default style); an unknown type is an error, never quietly another style
+    if (o.type != null && !EDIT_TYPES[o.type]) throw new Error('Unknown edit type "' + o.type + '". Available: ' + Object.keys(EDIT_TYPES).join(', '));
+    const type = o.type || 'overlay';
     // Overlay cards come with the Overlay style (and its overlay / muse / versus / rapid types) on EVERY song, any
     // tempo (user, 2026-12-15: the tempo rule is gone). Where they go is decided by the song: cards only on its best
     // beats (hitAt below). Styles without cards of their own (Basic, Genetics, Dissolve) get none.

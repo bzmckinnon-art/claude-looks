@@ -494,7 +494,7 @@ def _cmap(path):
 
 
 def _runs(line, main_font_path):
-    """Split a line into runs: ('main'|'emoji'|'fallback', text). Joiners / variation selectors stay with emoji."""
+    """Break a line into runs: ('main'|'emoji'|'fallback', text). Joiners / variation selectors stay with emoji."""
     main, emo = _cmap(main_font_path), _cmap(EMOJI_FONT)
     runs = []
     for ch in line:
