@@ -59,19 +59,19 @@ renders, and **deletes the folder**. No clip library, and nothing is reused betw
 1080×1920 at 30 fps. Every clip is hard-cropped **1:1 centred on the face** (face about 40% of the square, eyes slightly above centre),
 given the glam grade, scaled to 1080×1080 and placed at y = 420. Black bars sit above and below.
 
-## 4a. The five edit styles: what each does and when it is right
+## 4a. The edit styles: what each does and when it is right
 
-Every style cuts on every beat of the customer's song, and **every effect is decided by that song**, never copied
-from an inspiration edit's song: the engine measures each beat's hit strength relative to the song's own median beat
-(`hitAt`) and picks the effect from it. Big hit (>= 1.8x) / accent (>= 1.35x, 1.2x with lots of overlays) /
-hit (>= 0.8x, 0.7x) / soft (< 0.6-0.7x).
+Every style cuts on the **main beats** of the customer's song (section 5), and **every effect is decided by that
+song**, never copied from an inspiration edit's song. Every style also hears the song's **drops** (the bass coming
+back after an intro, break or build, `detectDrops`): a drop is always a hard cut to a new clip, and the bass-less
+stretch right before it is held on one clip (Basic, Dissolve) or carries the card set (Overlay).
 
 | style | what it does | right for |
 |---|---|---|
-| **Basic** | Just clips: full-frame face shots, hard cuts on every beat (plus half-beat cuts where the song hits). No cards, no effects. | Any song; when the clips should speak for themselves. |
-| **Overlay** | Tilted photo cards that stack over the person's face in **card sets** (rules, user 2026-12-18): at most **2 sets** in a video, at most **3 cards** a set, and a whole set lasts **one clip of one beat**: the clip starts on one of the song's best hits, 2-3 cards stack in fast on the hits inside that beat, and the cards clear with the next cut. Sets are placed by the song only (its strongest moments, scored from its hits; never fixed at the start / middle / end); a song with one strong moment gets one set. Transitions like the gio edit: a soft ghosted defocus into each new clip and card (no streaks, no shake); soft beats melt in. Card position and size vary but always cover the face. | Any song, any tempo: picking Overlay always gives at least one card set, on the song's best moment. |
+| **Basic** | Just clips: full-frame face shots, a cut on every main beat with a real hit, one clip held through the bass-less stretch before a drop, a hard cut on the drop. Soft one-frame ghost on normal cuts, no cards, no other effects. | Any song; when the clips should speak for themselves. |
+| **Overlay** | Tilted photo cards that stack over the person's face in **card sets**, like the gio edit (customer rules 2026-12-18): a set goes **right BEFORE a big drop, never on it** (the intro, a break, a build: where the bass is gone). One base clip is held through that stretch; 2-3 cards ghost in on real hits (one soft frame, sharp ON the hit), stack with alternating tilts, then (when the song gives the hits) peel back off in reverse and the last one fades so the base is alone again; the frame before the drop is smeared and the drop itself is a **hard cut to a new clip**. No card is ever visible on or after the drop frame. At most **2 sets**, at most **3 cards** a set, biggest drops first; one clear drop = one set. A song with no drop gets ONE set in its clear intro (ending on the first big section start or bass entry), or none. Never at fixed places. Outside the sets: a cut on every main beat with a soft ghosted defocus (no dissolves, no streaks, no shake). | Any song with an intro, break or drop; the song decides where. |
 | **Genetics** | Story edit, **written for each order** from the requested edit (`engine/story.py`): whatever the customer types (“t1 smiles”, “its over for you”, a person) becomes a story with a hook, a middle that builds and an ending. Claude writes it when `ANTHROPIC_API_KEY` is set (model `claude-opus-5-5`); without a key, or if that fails, the template library writes it, so an order never fails. Each chapter has its own caption, its own Pinterest search and a close-up on what the story is about (eyes, mouth, jaw, face). Chapters on the bars: **hook** (dissolves, flash on big hits), **rating ladder** (slanted slide-ins, one item per beat), **close-ups** (push-in zoom, flash into the chapter), **cards** (fast songs / lots of overlays only), **two panels on white** (the request vs a respectful contrast: smiling vs straight face, never a “bad” face), **outro**. A short song keeps the most important chapters (hook and outro always). If the customer types lines, those are the captions exactly as typed (“a > b > c” = ladder, “x vs y” = panels) and the story only picks the clips. Generated captions never insult or mock anyone and never use banned words. | Any idea, feature or person told as a story: “t1 smiles”, “hunter eyes”, “its over for you”, “the genetic lottery”. |
-| **Dissolve** | Every clip melts into the next (double exposure), fade-in from black, **dark dip** on every second downbeat that the song accents, slow push-in on the last clip. | Slow, moody, emotional songs. |
+| **Dissolve** | Every clip melts into the next (double exposure) on the song's main beats (shots at least 0.5 s), one clip held through the bass-less stretch before a drop, a hard cut on the drop (never a dissolve into it), slow push-in on the last clip. The picture never fades: no fade from black, no dark dips. | Slow, moody, emotional songs. |
 
 Notes still apply to every style: “faster / slower cuts” change the pace, “no overlay cards” removes cards,
 “no blur / hard cuts” turns every transition into a hard cut, “lots of overlays” adds cards where the song hits.
@@ -81,25 +81,28 @@ An **inspiration edit** can set the pace and turn cards off; it never copies cli
 requested edit, the text and the notes (the customer is asked to change it) and in every Pinterest pin's text.
 Inspiration edits are read for their style only; their captions are never reused.
 
-## 4. Edit style (reference #1, “overlay”, the default)
+## 4. Edit style (Overlay, the default; the gio edit is the customer's favourite)
 
-* **Intro (about 2 s):** a base clip, with tilted face **cards** (66–74% of the square wide, tilted 4–13° alternately)
-  stacked on it every half beat (every quarter beat on slow songs), the earlier cards still showing underneath.
-  Then the base appears alone for the last beat, and the body starts on a downbeat.
-* **Body:** a new clip on **every beat** (every half beat when the beat is longer than 0.56 s), plus extra half-beat cuts on real off-beat hits,
-  and a faster stutter on the 2 beats before every phrase downbeat. Clips last about 0.3–0.5 s.
-* **Mid-song card moment:** around 55% of the song, cards land on the half beats over a full-frame clip.
-* **Ghost-in (gio edit):** every new clip or card comes in soft and ghosted for 1-2 frames, then sharp; no directional streaks or shake. The picture never fades; only the song fades out over its last 2 s.
+* **Before a drop (or in a no-drop song's clear intro):** one base clip held to the drop. Cards: still photos, square,
+  0.62-0.66 of the square wide, tilts alternating ±2-5°, ∓10-14°, ±13-17°, centred over the face. PEEL mode (enough
+  hits): the cards come in during the first ~45% of the stretch, the top cards peel back off on later hits, card 1 fades
+  over 6-10 frames, the base is alone >= 0.2 s; HOLD mode: the stack stays to the frame before the drop. That frame is
+  smeared, the drop frame is a hard cut to a new clip.
+* **Body:** a cut on every main beat with a real hit (section 5), about 1.6-2.3 cuts/s.
+* **Ghost-in (gio edit):** every new clip comes in soft and ghosted on its hit frame, sharp right after; cards ghost in
+  one frame before their hit. No directional streaks, no shake, no zoom punches. The picture never fades; only the
+  song fades out over its last 2 s.
 
 Edit types the notes can switch to: `rapid` (“faster cuts”), `slow-burn` (“slower cuts”: one clip per beat),
 `montage` (“no overlay cards”). `versus` alternates male and female categories. A single named person uses the `muse` type,
 which is the overlay style with one person only.
 
-**Overlay cards come with the Overlay style, on any song:** when the customer picks Overlay there is always at least
-one card set, whatever the tempo. The song decides WHERE and HOW MANY: at most 2 sets of at most 3 cards, each set one
-beat long, on the song's strongest moments (stricter tiers first: best hit + good hits within one beat; looser only
-when a song has no such moment). Everything else gets normal cuts on the real hits. “No overlay cards” turns them
-off. An inspiration edit can set the cut pace and can turn cards off when it has none. Notes always win.
+**Where the overlay goes (customer, confirmed 2026-12-18):** "the overlay comes right before the drop, before the big
+drops normally; it never goes on the drop." The engine finds the drops (`detectDrops`: the 30-150 Hz bass returns
+>= 15 dB after a stretch without it; the drop time is the hit where the bass actually jumps) and plans the sets
+(`planCardSets`, SPEC A3/A4). Everything else gets normal cuts on the main beats. “No overlay cards” turns them off;
+“lots of overlays” keeps the same placement rules. An inspiration edit can set the cut pace and can turn cards off.
+Notes always win.
 **Overlay cards are photos (rule, user 2026-12-18):** every card uses a still Pinterest photo of the requested
 person/category (searched on the spot with the GIFs, `fetch_pinterest.py --images`), never a GIF, unless no usable
 photo is left. Photos are vetted like GIFs (clear face found by two detectors, one clear main person (others may be in it), close/medium shot, no text
@@ -110,15 +113,14 @@ or watermark, no collage, no duplicate re-posts with stickers/filters) and cropp
 * Beats: a spectral-flux onset envelope at about 5.8 ms resolution, a constant-tempo grid fitted by grid search plus least-squares refinement,
   each beat snapped to its real transient (±30 ms), bar downbeats, and off-beat hit flags.
 * Cut frame = `round((beat_time − audio_start) × fps)`, computed from absolute times so there is no drift. Worst error is under half a frame (16.7 ms).
-* **Every real beat in the video is hit:** each hit the song has gets a cut, a card or the intro change on its frame, and nothing else does. `plan.js` refuses a plan that misses one.
-* **Every real beat is hit, and nothing else (rule for every song a customer uploads, every style; 2026-12-15,
-  tightened 2026-12-18 after "you hit beats you made up"):** the engine finds the song's real hits the way a person
-  hears them (`detectHits`: loudness-weighted spectral flux below 3 kHz, so kicks, 808s, snares and claps count and
-  hi-hat/shaker ticks don't; each hit must stand out of the sound around it; quiet stretches use their softer hits).
-  EVERY one of those hits, weak ones included, gets a cut or a card on its exact frame, and NO cut or card goes
-  anywhere else: a tempo-grid beat with no hit on it gets no cut. Hits closer than the shortest clip (4 frames, a
-  flam) count as one. Stack bases, stack ends and cards are all on real hits. `plan.js` refuses a plan that misses a
-  hit. Checked against where human editors cut in the user's inspo TikToks.
+* **Cuts on the main beats, only on real hits (customer rules 2026-12-15 / 2026-12-18, every style but Genetics):**
+  the engine finds the song's real hits the way a person hears them (`detectHits`: loudness-weighted spectral flux
+  below 3 kHz, so kicks, 808s, snares and claps count and hi-hat/shaker ticks don't), plus bass onsets a drop starts
+  on. It then cuts like a skilled editor (`selectCuts`, dynamic programming over those hits): about one cut per beat
+  (target shot one beat, 0.40-0.65 s; shots 0.30-1.3 s), preferring the strong hits and the ones with a snare/clap
+  crack; a hit with a stronger one within 0.2 s (a ghost, flam or in-between tick) is never a cut; every drop is a
+  forced hard cut. "Hit the beats, but not too many": about 1.6-2.3 cuts/s (the old "a cut on every hit" was ~2.7/s,
+  too many). No cut ever lands on an empty grid beat. Genetics keeps its own rules (a cut or card on every hit).
 * **Tempo:** found by the engine (only used to group hits; cuts follow the real hits, never the grid); a customer can still give it in the notes (“120 bpm”). Never guess a tempo override for a customer song.
 * **End:** only the song fades out (last 2 s); the picture never fades.
   A beat always wins over a half or quarter cut. The shortest clip is 4 frames.
