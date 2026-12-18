@@ -106,8 +106,9 @@ def vet_image(path, kept=None):
     if not hs:
         return False, 'no clear face (second check)'
     allf = yunet_faces(img)
-    if (len(hs) > 1 and hs[1] > 0.5 * hs[0]) or (len(allf) > 1 and allf[1][2] > 0.25 * allf[0][2]):
-        return False, 'two or more people'
+    # others may be in the photo (user rule 2026-12-18); only reject when no one face is clearly the main one
+    if (len(hs) > 1 and hs[1] > 0.85 * hs[0]) or (len(allf) > 1 and allf[1][2] > 0.85 * allf[0][2]):
+        return False, 'no single main person (two faces the same size)'
     if fs / min(h, w) < 0.22:
         return False, f'wide shot (face {fs / min(h, w):.2f} of frame)'
     side = int(np.clip(fs * 2.3, min(h, w) * 0.55, min(h, w))); side -= side % 2
@@ -255,8 +256,8 @@ def burned_in_text(frames):
 
 
 def vet(path, kept=None):
-    """-> (ok, reason). Rules: moves (not a still), not choppy, clear face in most of the GIF, one dominant
-    person, close-up / medium close-up (not a wide shot), a usable window without internal cuts,
+    """-> (ok, reason). Rules: moves (not a still), not choppy, clear face in most of the GIF, one main
+    person (others may be in it), close-up / medium close-up (not a wide shot), a usable window without internal cuts,
     not a re-upload of a clip already kept for this order (kept: name -> thumbs)."""
     c = R.Clip(path, min_seen=0.6)
     if not c.ok:
@@ -280,12 +281,14 @@ def vet(path, kept=None):
         fs, m = _faces(frames[i])
         if fs:
             sizes.append(fs[0] / m)
-            if len(fs) > 1 and fs[1] > 0.5 * fs[0]:
+            if len(fs) > 1 and fs[1] > 0.85 * fs[0]:
                 multi += 1
     if sizes and np.median(sizes) < 0.25:
         return False, f'wide shot (face {np.median(sizes):.2f} of frame)'
+    # other people may be in the clip (user rule 2026-12-18) as long as one person is clearly the main one:
+    # reject only a shot where a second face is as big as the main face in a third or more of the frames
     if multi / len(idx) >= 0.3:
-        return False, 'two or more people in frame'
+        return False, 'no single main person (two faces the same size)'
     txt = burned_in_text(frames)
     if txt:
         return False, f'text on the GIF ("{txt[:20]}")'
@@ -354,15 +357,6 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print, images=Fal
                 if url not in seen_url:
                     seen_url.add(url); pins.append((url, text))
     match = [(u, t) for u, t in pins if (not pat or pat.search(t)) and not EXCLUDE.search(t)]
-    named_urls = set()
-    # a person: pins whose text names them come first (a name search also returns other people: friends, co-stars,
-    # look-alikes); unnamed pins only fill up the rest (user rule 2026-12-12: any search result may be used)
-    if not pat and request.strip().lower() not in ALIASES and slug(request) not in REQUESTS:
-        words = [w for w in re.split(r'\s+', request.strip().lower()) if len(w) >= 3]
-        named = lambda t: any(w in t.lower() for w in words[-1:]) or all(w in t.lower() for w in words)
-        named_urls.update(m[0] for m in match if named(m[1]))
-        match = [m for m in match if named(m[1])] + [m for m in match if not named(m[1])]
-        log(f'   {sum(1 for m in match if named(m[1]))} of them name "{request}" (used first)')
     why = f'name "{request}" in pin text, no blocked words' if pat else 'no blocked words'
     log(f'   Pinterest: {len(pins)} {"photo" if images else "GIF"} pins found, {len(match)} pass the pin-text check ({why})')
 
@@ -372,7 +366,7 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print, images=Fal
     tried_path = os.path.join(dest, 'tried.txt')
     tried = set(open(tried_path).read().split()) if os.path.exists(tried_path) else set()
     have = sorted(f for f in os.listdir(dest) if f.endswith(ext))
-    hashes |= {f[:-4].split('_')[-1] for f in have}
+    hashes |= {f[:-4] for f in have}
     match = [(u, t) for u, t in match if u not in tried]
     with open(tried_path, 'a') as f:
         f.write(''.join(u + '\n' for u, _ in match[:max(count * (4 if images else 2), 30)]))
@@ -391,8 +385,7 @@ def gather(request, dest, count=40, scan=250, minutes=4.0, log=print, images=Fal
             if h in hashes:
                 return
             hashes.add(h)
-        # named pins sort first (a_), so they are vetted and used first
-        path = os.path.join(dest, ('a_' if url in named_urls else 'b_') + h + ext)
+        path = os.path.join(dest, h + ext)
         with open(path, 'wb') as f:
             f.write(data)
         with open(path + '.txt', 'w') as f:

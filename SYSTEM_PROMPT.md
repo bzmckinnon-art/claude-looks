@@ -49,7 +49,8 @@ renders, and **deletes the folder**. No clip library, and nothing is reused betw
 * **Blocked pin text, every request:** shirtless, bikini, lingerie, underwear, nude, sexy, kiss, couple, cartoon, anime,
   webtoon, meme, gigachad, roblox, game, kid/child/baby/teen, sunglasses/glasses/shades, and similar.
 * **Automatic vetting of every GIF:** it must move (not a still), not be choppy, show a clear face in at least 60% of the GIF,
-  show one dominant person (not two or more), be a close-up or medium close-up (face at least 25% of the frame),
+  have **one clear main person** (other people may be in the shot as long as the
+  requested person is there and is the main face; only a shot of two equal-size faces is rejected), be a close-up or medium close-up (face at least 25% of the frame),
   have **no burned-in text, caption or watermark** (OCR on 3 frames), have a clean window without internal cuts,
   and not be a duplicate of another clip in the same order.
 
@@ -102,7 +103,7 @@ when a song has no such moment). Everything else gets normal cuts on the real hi
 off. An inspiration edit can set the cut pace and can turn cards off when it has none. Notes always win.
 **Overlay cards are photos (rule, user 2026-12-18):** every card uses a still Pinterest photo of the requested
 person/category (searched on the spot with the GIFs, `fetch_pinterest.py --images`), never a GIF, unless no usable
-photo is left. Photos are vetted like GIFs (clear face found by two detectors, one person, close/medium shot, no text
+photo is left. Photos are vetted like GIFs (clear face found by two detectors, one clear main person (others may be in it), close/medium shot, no text
 or watermark, no collage, no duplicate re-posts with stickers/filters) and cropped square on the face, full resolution.
 
 ## 5. Beat lock (every type, every song)
