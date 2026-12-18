@@ -645,6 +645,13 @@ def verify_cuts(path, plan):
         planned.add(s['start_frame'])
         for c in s['cards']:
             planned |= {c['start_frame'], c['end_frame']}
+            planned |= {c['start_frame'] - k for k in range(1, c.get('pre_frames', 0) + 1)}
+            if c.get('fade_frames'):
+                planned |= set(range(c['end_frame'] - c['fade_frames'], c['end_frame'] + 1))
+            if c.get('peel_on') is not None:
+                planned.add(c['end_frame'] - 1)
+        if s.get('smear_last'):
+            planned.add(s['end_frame'] - 1)
         if s.get('intro_clear_frame') is not None:
             planned.add(s['intro_clear_frame'])
     for s in plan['slots']:   # a transition's own frames are planned too
@@ -698,6 +705,10 @@ def main():
     uses = cast(plan, a.clips, report)
     slot_uses = [u for u in uses if u['kind'] == 'slot']
     card_uses = [u for u in uses if u['kind'] == 'card']
+    set_cards = [u for u in card_uses if u['ref'].get('set_card')]      # pre-drop set cards (own animation)
+    legacy_cards = [u for u in card_uses if not u['ref'].get('set_card')]
+    set_src = {}
+    r_slot_smear = lambda su, f: su['ref'].get('smear_last') and f == su['ref']['end_frame'] - 1
     for u in uses:
         if u['kind'] == 'second':
             u['owner']['second'] = u
@@ -796,8 +807,8 @@ def main():
             elif t == 'dip':                       # dark dip that lifts into the clip
                 sq = (sq.astype(np.float32) * (0.25 + 0.75 * e)).astype(np.uint8)
         # cards
-        active = [c for c in card_uses if c['start'] <= f < c['start'] + c['n']]
-        for c in card_uses:
+        active = [c for c in legacy_cards if c['start'] <= f < c['start'] + c['n']]
+        for c in legacy_cards:
             if c['start'] == f:
                 # the card on top so far becomes a frozen layer underneath the new one
                 for key, s2 in list(live_cards.items()):
@@ -823,6 +834,31 @@ def main():
                 lay = card_layer(soft(img, img.shape[0] / (70 if k2 == 0 else 220)), s2.u['ref'], S)
                 lay = (lay[0], lay[1] * (0.6 if k2 == 0 else 0.88), lay[2])
             blend(sq, lay)
+        # pre-drop set cards (SPEC B, gio): ghost in (first card 30/60 % then 85 % soft on its hit; others one 35 % soft
+        # frame, sharp ON the hit), stack in order, peel off (frame before the peel hit: 50 % soft), card 1 fades out
+        vis = [c for c in set_cards if c['start'] - c['ref'].get('pre_frames', 0) <= f < c['start'] + c['n']]
+        for key in [k for k in set_src if k not in {id(c) for c in vis}]:
+            del set_src[key]
+        for c in sorted(vis, key=lambda c: c['start']):
+            cr = c['ref']
+            if id(c) not in set_src:
+                set_src[id(c)] = Source(c, fps, int(S * cr['scale']), do_grade)
+            k2 = f - c['start']
+            img = set_src[id(c)].get(max(0, k2))
+            left = c['start'] + c['n'] - f
+            al, sig = 1.0, 0.0
+            if k2 < 0:
+                al, sig = ({-2: 0.3, -1: 0.6}.get(k2, 0.3), S / 90) if cr.get('pre_frames', 0) >= 2 else (0.35, S / 90)
+            elif k2 == 0 and cr.get('pre_frames', 0) >= 2:
+                al, sig = 0.85, S / 220
+            if cr.get('fade_frames'):
+                al = min(al, left / (cr['fade_frames'] + 1))
+            elif cr.get('peel_on') is not None and left == 1:
+                al, sig = min(al, 0.5), max(sig, S / 90)
+            lay = card_layer(soft(img, img.shape[0] * sig / S) if sig else img, cr, S)
+            blend(sq, (lay[0], lay[1] * al, lay[2]))
+        if r_slot_smear(u, f):
+            sq = soft(sq, S / 90)   # the frame before a drop: smeared, then the hard cut on the drop frame
         for layer, c0, c1, _ in caps:
             if c0 <= f < c1:
                 blend(sq, layer)
