@@ -30,7 +30,7 @@ const hits = E.detectHits(samples, sr);
 // the song's big drops (bass returns after a break / intro) and section starts: card sets go right BEFORE a drop,
 // and every drop is a hard cut
 const dd = E.detectDrops(samples, sr, hits);
-const analysis = { ...analysisRaw, hits, drops: dd.drops, intro: dd.intro };
+const analysis = { ...analysisRaw, hits, drops: dd.drops, loose: dd.loose, intro: dd.intro };
 if (args.bars) {   // how many one-bar story chapters this song has room for (story.py writes to fit)
   const bars = analysis.beats.filter(b => b.downbeat && b.t < analysis.duration - 2).length + 1;
   console.log(JSON.stringify({ bars, bpm: +(60 / analysis.period).toFixed(1), duration_s: +analysis.duration.toFixed(2) }));

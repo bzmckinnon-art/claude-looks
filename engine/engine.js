@@ -250,7 +250,7 @@
    * it never goes on the drop"). intro = for a song with no bass drop, the first big section start 2-5 s in
    * (like the gio edit's intro: one set before it), or null. Design agent's detector (ref5/design/drops.js, SPEC section A).
    */
-  const DROP = { hop: 0.02, lowHz: [30, 150], allHz: [30, 5000], preS: 0.6, postS: 0.5, rise: 15, postMin: -12,
+  const DROP = { hop: 0.02, lowHz: [30, 150], allHz: [30, 5000], preS: 0.6, postS: 0.5, rise: 15, postMin: -12, looseRise: 12, loosePost: -20, flam: 0.06, onsetStep: 15,
     absent: 15, gapTol: 0.06, nbands: 12, novW: 1.0, merge: 0.5 };
   function dropFeatures(x, sr, C) {
     const ds = Math.max(1, Math.floor(sr / 11025)), srd = sr / ds;
@@ -283,25 +283,52 @@
       L[f] = Math.max(-60, L[f] - Lr); A[f] = Math.max(-60, A[f] - Ar);
       for (let b = 0; b < C.nbands; b++) B[f][b] = Math.max(-60, B[f][b] - Ar);
     }
-    return { L, A, B, lag, n };
+    // fine bass envelope (150 Hz low-pass, 20 ms windows, 5 ms hop): WHERE in a cluster of hits the bass comes in
+    const fc = 150 / srd, K = Math.tan(Math.PI * fc), q = Math.SQRT1_2, nrm = 1 / (1 + K / q + K * K);
+    const b0 = K * K * nrm, b1 = 2 * b0, a1 = 2 * (K * K - 1) * nrm, a2 = (1 - K / q + K * K) * nrm;
+    const lp = new Float32Array(y.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < y.length; i++) { const v = b0 * y[i] + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = y[i]; y2 = y1; y1 = v; lp[i] = v; }
+    const fh = Math.round(0.005 * srd), fw = Math.round(0.02 * srd), nf = Math.max(1, Math.floor((lp.length - fw) / fh) + 1);
+    const LF = new Float32Array(nf);
+    for (let f = 0; f < nf; f++) { let e = 0; for (let i = f * fh; i < f * fh + fw; i++) e += lp[i] * lp[i]; LF[f] = 10 * Math.log10(e / fw + 1e-12); }
+    return { L, A, B, lag, n, LF, lfHop: fh / srd, lfLag: fw / 2 / srd };
   }
   function pctl(a, p) { const s = Array.from(a).sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))] : 0; }
   function detectDrops(x, sr, hits, opt = {}) {
     const C = { ...DROP, ...opt };
-    const dur = x.length / sr, { L, A, B, lag, n } = dropFeatures(x, sr, C);
+    const dur = x.length / sr, { L, A, B, lag, n, LF, lfHop, lfLag } = dropFeatures(x, sr, C);
     const fi = (t) => Math.max(0, Math.min(n - 1, Math.round((t - lag) / C.hop)));
     const seg = (arr, t0, t1) => { const a = []; for (let f = fi(t0); f <= fi(t1); f++) a.push(arr[f]); return a; };
     const medS = pctl(hits.map(h => h.strength), 0.5) || 1;
     const lm = new Float32Array(n);     // bass presence, 0.1 s mean
     for (let f = 0; f < n; f++) { let s = 0, c = 0; for (let j = Math.max(0, f - 2); j <= Math.min(n - 1, f + 2); j++) { s += L[j]; c++; } lm[f] = s / c; }
+    // short bass step at t: mean bass just after minus just before (where the 808 / kick actually comes in)
+    const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+    const lfi = (t) => Math.max(0, Math.min(LF.length - 1, Math.round((t - lfLag) / lfHop)));
+    const lseg = (t0, t1) => { const a = []; for (let f = lfi(t0); f <= lfi(t1); f++) a.push(LF[f]); return a; };
+    const step = (t) => mean(lseg(t, t + 0.06)) - mean(lseg(t - 0.07, t - 0.02));
+    // candidates: every hit, plus every sharp bass onset with no detected hit on it (an 808 coming in under a quiet
+    // top end): that onset is an audible hit too and is marked added
+    const pts = hits.slice();
+    const R5 = Math.round(0.05 / lfHop);
+    const stepAt = []; for (let f = 0; f < LF.length; f++) stepAt.push(step(f * lfHop + lfLag));
+    for (let f = R5; f < LF.length - R5; f++) {
+      if (stepAt[f] < C.onsetStep) continue;
+      let pk = true; for (let j = f - R5; j <= f + R5 && pk; j++) if (stepAt[j] > stepAt[f]) pk = false;
+      const t = f * lfHop + lfLag;
+      if (pk && !hits.some(h => Math.abs(h.t - t) < 0.06)) pts.push({ t: +t.toFixed(4), strength: medS, added: true });
+    }
+    pts.sort((a, b) => a.t - b.t);
     const cands = [];
-    for (const h of hits) {
+    for (const h of pts) {
       if (h.t < 0.3 || h.t > dur - 0.4 || h.strength < 0.6 * medS) continue;
       const pre0 = Math.max(0.05, h.t - C.preS);
       const pre = pctl(seg(L, pre0, h.t - 0.06), 0.8), post = pctl(seg(L, h.t + 0.02, Math.min(dur, h.t + C.postS)), 0.5);
       const preA = pctl(seg(A, pre0, h.t - 0.06), 0.5), postA = pctl(seg(A, h.t + 0.02, Math.min(dur, h.t + C.postS)), 0.5);
       const rise = post - pre, surge = postA - preA;
-      if (rise < C.rise || post < C.postMin) continue;
+      if (rise < C.looseRise || post < C.loosePost) continue;
+      const strict = rise >= C.rise && post >= C.postMin;
       // the window starts where the bass went away: walk back while it is absent (short blips tolerated)
       let f = fi(h.t - 0.06), blip = 0, start = 0;
       for (; f >= 0; f--) {
@@ -309,12 +336,31 @@
         else if ((blip += C.hop) > C.gapTol) { start = (f + blip / C.hop) * C.hop + lag; break; }
       }
       if (f < 0) start = 0;
-      cands.push({ t: h.t, strength: h.strength, preStart: +Math.max(0, Math.min(start, h.t)).toFixed(3), rise: +rise.toFixed(1),
-        surge: +surge.toFixed(1), score: +(rise + 0.5 * Math.max(0, surge) + 2 * Math.min(2, h.strength / medS)).toFixed(1), kind: 'drop' });
+      // a flam (two hits a few ms apart): the drop starts on its FIRST hit, where the bass already comes in
+      const early = hits.find(g => g.t < h.t && h.t - g.t <= C.flam && g.strength >= 0.3 * medS && step(g.t) >= step(h.t) - 3);
+      cands.push({ t: early ? early.t : h.t, step: step(early ? early.t : h.t), ...(h.added && !early ? { added: true } : {}), strength: h.strength, preStart: +Math.max(0, Math.min(start, h.t)).toFixed(3), rise: +rise.toFixed(1),
+        surge: +surge.toFixed(1), score: +(rise + 0.5 * Math.max(0, surge) + 2 * Math.min(2, h.strength / medS)).toFixed(1), kind: strict ? 'drop' : 'loose' });
     }
-    cands.sort((a, b) => b.score - a.score);
-    const drops = [];
-    for (const c of cands) if (!drops.some(d => Math.abs(d.t - c.t) < C.merge)) drops.push(c);
+    cands.sort((a, b) => (b.kind === 'drop') - (a.kind === 'drop') || b.score - a.score);
+    const all = [];
+    for (const c of cands) {
+      if (all.some(d => Math.abs(d.t - c.t) < C.merge)) continue;
+      // the drop goes on the hit of that cluster where the bass actually jumps (biggest short step), not on a hit
+      // a little before it whose long windows happen to score higher
+      const grp = cands.filter(o => Math.abs(o.t - c.t) < C.merge);
+      const at = grp.reduce((b, o) => (o.step > b.step + 1 ? o : b), c);
+      let d = { ...c, t: at.t, step: +at.step.toFixed(1) };
+      if (at.added) d.added = true; else delete d.added;
+      // the bass comes in BETWEEN detected hits (an 808 entry the flux detector missed): the drop goes on the bass onset
+      // itself, as an added hit (it is an audible hit: the 808 / kick coming in)
+      let bt = d.t, bs = d.step;
+      for (let t = d.t - 0.15; t <= d.t + 0.03; t += lfHop) { const st = step(t); if (st > bs) { bs = st; bt = t; } }
+      if (bs >= d.step + 6 && bs >= 8 && !hits.some(h => Math.abs(h.t - bt) < 0.04)) d = { ...d, t: +bt.toFixed(4), step: +bs.toFixed(1), added: true };
+      all.push(d);
+    }
+    // drops = the big ones (>= 15 dB, full bass after); loose = smaller bass entries (>= 12 dB): no set of their own,
+    // but they get a hard cut and no card set may run across one
+    const drops = all.filter(d => d.kind === 'drop'), loose = all.filter(d => d.kind === 'loose');
     // songs with no bass drop: the CLEAR INTRO (gio edit) = the earliest big section change (band novelty, 1 s each
     // side, local max within +-0.3 s, >= max(2.5 dB, 60% of the biggest) in 2.0-5.0 s) on a strong hit (>= 0.8 x median)
     const W = Math.round(C.novW / C.hop), nov = new Float32Array(n);
@@ -337,7 +383,7 @@
       const near = hits.filter(h => Math.abs(h.t - t) <= 0.2 && h.strength >= 0.8 * medS).sort((p, q) => q.strength - p.strength)[0];
       if (near) intro = { t: near.t, strength: near.strength, preStart: 0, nov: +nov[f].toFixed(1), score: +nov[f].toFixed(1), kind: 'intro' };
     }
-    return { drops, intro };
+    return { drops, loose, intro };
   }
 
   /**
@@ -389,7 +435,7 @@
    */
   const SETS = { tailS: 1.5, maxWin: 4.0, minCore: 0.4, minGap: 4.0, secondRel: 0.5, extend: 1.5, afterPrev: 1.0,
     usable: 0.4, lead: 0.30, cardGap: 0.15, startPad: 0.1, two: 0.9, alone: 0.2, peelLead: 0.1, peelSeen: 0.4, firstShot: 0.35 };
-  function planCardSets(hits, drops, intro, o = {}) {
+  function planCardSets(hits, drops, intro, o = {}) {   // o.loose = smaller bass entries
     const C = { ...SETS, ...(o.opts || {}) };
     const start = o.start || 0, end = o.end ?? Infinity, maxSets = o.maxSets ?? 2, maxCards = o.maxCards ?? 3;
     const hs = hits.slice().sort((a, b) => a.t - b.t);
@@ -404,12 +450,23 @@
       if (chosen.length && d.score < C.secondRel * chosen[0].score) continue;
       chosen.push({ kind: 'drop', drop: d.t, core, score: d.score });
     }
-    if (!chosen.length && intro && intro.t > start && intro.t <= end - C.tailS) chosen.push({ kind: 'intro', drop: intro.t, core: start, score: intro.score });
+    const loose = (o.loose || []).filter(d => d.t > start && d.t < end);
+    if (!chosen.length) {
+      // no big drop: a bass entry before the intro's section start ends the intro instead (the cards never run across
+      // the bass coming in); else the clear intro (gio)
+      const lz = loose.filter(d => d.t - start >= 1.0 && d.t <= end - C.tailS && (!intro || d.t < intro.t)).sort((a, b) => a.t - b.t)[0];
+      if (lz) chosen.push({ kind: 'intro', drop: lz.t, core: start, score: lz.score });
+      else if (intro && intro.t > start && intro.t <= end - C.tailS) chosen.push({ kind: 'intro', drop: intro.t, core: start, score: intro.score });
+    }
+    // (a bass entry in the song's first second is the song starting, not a drop the cards must stay clear of)
+    const bumps = [...(drops || []), ...loose].map(d => d.t).filter(t => t - start >= 1.0);
     chosen.sort((a, b) => a.drop - b.drop);
     const sets = [];
     for (const c of chosen) {
       const prevDrop = sets.length ? sets[sets.length - 1].drop : null;
-      const floorT = Math.max(start, prevDrop != null ? prevDrop + C.afterPrev : start);
+      // never across an earlier drop or bass entry: the span starts >= afterPrev after it
+      const floorT = Math.max(start, prevDrop != null ? prevDrop + C.afterPrev : start,
+        ...bumps.filter(t => t < c.drop - 0.05).map(t => t + C.afterPrev));
       const usableFrom = (s0) => {
         const out = [];
         for (const h of hs) {
@@ -431,6 +488,8 @@
       // the base: one clip from the cut before the first card (>= 0.2 s alone first) to the drop; none -> video start
       const baseCands = hs.filter(h => h.t <= cards[0].t - C.alone && h.t >= Math.max(floorT, start + C.firstShot) && h.t >= span - 0.6);
       const base = baseCands.length ? baseCands[baseCands.length - 1].t : (cards[0].t - start >= C.alone && floorT <= start + 1e-6 ? null : undefined);
+      // the base clip itself must not start inside the first beat after an earlier drop (that is a set AFTER a drop)
+      if (base != null && bumps.some(t => t < c.drop - 0.05 && base - t < C.afterPrev && base >= t - 0.05)) continue;
       if (base === undefined) continue;
       // peel-off (gio): real hits after the last card, before the drop; the top card leaves first; leftovers clear on the drop
       const last = cards[cards.length - 1].t;
@@ -706,7 +765,7 @@
     const { fps = 30, seed = 1 } = o;
     let analysis = o.analysis;
     // analysis.drops may be detectDrops' whole result ({ drops, intro }) or its drops list (+ analysis.intro)
-    if (analysis && analysis.drops && !Array.isArray(analysis.drops)) analysis = { ...analysis, drops: analysis.drops.drops || [], intro: analysis.drops.intro || analysis.intro || null };
+    if (analysis && analysis.drops && !Array.isArray(analysis.drops)) analysis = { ...analysis, drops: analysis.drops.drops || [], loose: analysis.drops.loose || analysis.loose || [], intro: analysis.drops.intro || analysis.intro || null };
     const startOnFirstBeat = o.start === 'beat';
     // no type -> overlay (the default style); an unknown type is an error, never quietly another style
     if (o.type != null && !EDIT_TYPES[o.type]) throw new Error('Unknown edit type "' + o.type + '". Available: ' + Object.keys(EDIT_TYPES).join(', '));
@@ -770,7 +829,9 @@
       };
       // every hit gets its own slot, also off the tempo grid (triplets, swing, a wrong tempo guess): taken by a
       // neighbour hit -> the next free 16th in the right order; never dropped
-      const hs = analysis.hits.filter(h => h.strength >= HIT_MIN && h.t - audioStart >= minFrames / fps && h.t < endTq)
+      // a drop on a bass onset the hit detector missed is a hit too (non-genetics: genetics stays as it was)
+      const addedHits = type === 'genetics' ? [] : [...(analysis.drops || []), ...(analysis.loose || [])].filter(d => d.added).map(d => ({ t: d.t, strength: d.strength }));
+      const hs = [...analysis.hits, ...addedHits].filter(h => h.strength >= HIT_MIN && h.t - audioStart >= minFrames / fps && h.t < endTq)
         .sort((a, b) => a.t - b.t);
       for (const h of hs) {
         let q = qOf(h.t);
@@ -785,10 +846,13 @@
     const kindAt = (q) => (q % 4 === 0 ? (beats[q / 4] && beats[q / 4].downbeat ? 'downbeat' : 'beat') : q % 2 === 0 ? 'half' : 'quarter');
     if (hitMode) {   // hits closer than the shortest clip (a flam, a roll) count as one: the stronger stays
       const qs = [...REQ.keys()].sort((a, b) => a - b);
+      // a drop's hit always stays (the drop's hard cut goes on it); genetics unchanged
+      const dropTs = type === 'genetics' ? [] : [...(analysis.drops || []), ...(analysis.loose || [])].map(d => d.t);
+      const rank = (q) => REQ.get(q) + (dropTs.some(t => Math.abs(t - tAt(q)) < 0.003) ? 1000 : 0);
       let prev = null;
       for (const q of qs) {
         if (prev !== null && frameOf(tAt(q)) - frameOf(tAt(prev)) < minFrames) {
-          if (REQ.get(q) > REQ.get(prev)) { REQ.delete(prev); hitTime.delete(prev); prev = q; } else { REQ.delete(q); hitTime.delete(q); }
+          if (rank(q) > rank(prev)) { REQ.delete(prev); hitTime.delete(prev); prev = q; } else { REQ.delete(q); hitTime.delete(q); }
           continue;
         }
         prev = q;
@@ -801,7 +865,7 @@
     const dropQs = new Set();
     const selectOn = hitMode && type !== 'genetics';   // genetics is left as it was (customer 2026-12-18)
     if (selectOn) {
-      for (const d of analysis.drops || []) {
+      for (const d of [...(analysis.drops || []), ...(analysis.loose || [])]) {
         if (d.t - audioStart < minFrames / fps || d.t >= lastCutT) continue;
         let b = null, bd = 0.12;
         for (const q of ALLQ.keys()) { const dd = Math.abs(tAt(q) - d.t); if (dd <= bd) { bd = dd; b = q; } }
@@ -930,7 +994,7 @@
       const allHits = [...ALLQ.keys()].map(q => ({ q, t: tAt(q), strength: ALLQ.get(q) }));
       const qAtT = (t) => { let b = null, bd = 0.12; for (const h of allHits) { const d = Math.abs(h.t - t); if (d <= bd) { bd = d; b = h.q; } } return b; };
       const sets = planCardSets(allHits, (analysis.drops || []).filter(d => d.t >= audioStart), analysis.intro && analysis.intro.t >= audioStart ? analysis.intro : null,
-        { start: audioStart, end: endT, maxSets: MAX_SETS, maxCards: MAX_CARDS });
+        { start: audioStart, end: endT, maxSets: MAX_SETS, maxCards: MAX_CARDS, loose: analysis.loose || [] });
       for (const s of sets) {
         const dq = qAtT(s.drop), bq = s.base == null ? null : qAtT(s.base);
         if (dq == null || (s.base != null && bq == null)) continue;
@@ -1132,6 +1196,8 @@
       slots.forEach((sl, k) => {
         if (k === 0 || !dropF.has(sl.start_frame)) return;
         sl.drop = true; sl.trans = 'cut'; sl.trans_frames = 0;
+        // a drop on a bass onset the flux detector missed (detectDrops 'added'): still a real audible hit
+        if ([...(analysis.drops || []), ...(analysis.loose || [])].some(d => d.added && Math.abs(d.t - cuts[k].t) < 0.003)) sl.bass_onset = true;
       });
     }
 
@@ -1190,7 +1256,7 @@
       total_frames: endFrame,
       cut_count: slots.length - 1,
       overlay_cards: overlayCards,
-      ...(type === 'genetics' ? {} : { drops: (analysis.drops || []).map(d => ({ t: d.t, frame: frameOf(d.t), preStart: d.preStart, score: d.score })),
+      ...(type === 'genetics' ? {} : { drops: [...(analysis.drops || []), ...(analysis.loose || [])].map(d => ({ t: d.t, frame: frameOf(d.t), preStart: d.preStart, score: d.score, kind: d.kind, ...(d.added ? { added_hit: true } : {}) })),
       drop_frames: [...dropQs].map(q => frameOf(tAt(q))).sort((a, b) => a - b),
       card_sets: slots.filter(sl => sl.overlay === 'stack').map(sl => ({ base_frame: sl.start_frame, drop_frame: sl.end_frame,
         cards: sl.cards.map(c => [c.start_frame, c.end_frame]) })),
