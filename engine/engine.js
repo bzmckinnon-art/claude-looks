@@ -426,7 +426,7 @@
   // customer correction 2026-12-18 ("cut on all the good beats, just on all the beats ... but not too many"): target
   // shot = ONE beat (clamp 0.40-0.65 s; a half-time tempo reading counts its half beat), shots 0.30-1.3 s, hits down to
   // 0.4 x median count: every main beat with a real hit gets a cut, in-between ghost / flam / off-beat hits are skipped
-  const CUT = { floor: 0.4, Lmin: 0.30, Lmax: 1.3, theta: 0.8, lam: 1.5, tf: 1.0, beta: 0.5, win: 2.0, endTol: 0.5, LtLo: 0.40, LtHi: 0.65, nms: 0.2 };
+  const CUT = { floor: 0.4, Lmin: 0.30, Lmax: 1.3, theta: 0.8, lam: 1.5, tf: 1.0, beta: 0.5, win: 2.0, endTol: 0.5, LtLo: 0.40, LtHi: 0.65, nms: 0.2, nmsRatio: 1.15, beatB: 0.4 };
   function selectCuts(hits, hr, P, opt = {}) {
     const o = { ...CUT, ...opt }, start = o.start || 0, end = o.end, holds = o.holds || [];
     // a forced time too close to the start for a shot (e.g. a bass entry at 0.40 s with a 0.5 s min shot) can't be cut
@@ -435,19 +435,27 @@
     const Lt = Math.min(Math.max(beat, o.LtLo), o.LtHi) * o.tf;
     const inHold = (t) => holds.some(([a, b]) => t > a + 1e-3 && t < b - 1e-3);
     const isForced = (t) => forced.some(f => Math.abs(f - t) < 0.02);
-    const medAll = median(hits.map(h => h.strength)) || 1;
+    const medAll = median((o.ref || hits).map(h => h.strength)) || 1;   // the song's median (the pool may be merged)
     // a hit with a stronger one within 0.2 s is a ghost / flam / in-between hit: never a cut (the stronger one is);
     // 0.2 not 0.25: at 120+ BPM the 8th notes are 0.25 s apart and both can be real beats
-    const local = (i) => isForced(hits[i].t) || !hits.some(q => q !== hits[i] && Math.abs(q.t - hits[i].t) <= o.nms && q.strength > hits[i].strength
-      && !inHold(q.t) && q.t >= start + o.Lmin && q.t <= end - 0.13);
+    // (any stronger hit counts, even one that can't be cut itself - near the end, in a hold - or is itself a flam of a
+    // still stronger hit: cutting the weak one next to it reads as a late / early cut either way); >15 % stronger
+    // o.ref = the song's full hit list (the pool may already have merged flams away or cut off the tail)
+    const local = (i) => isForced(hits[i].t) || !(o.ref || hits).some(q => Math.abs(q.t - hits[i].t) > 1e-3 && Math.abs(q.t - hits[i].t) <= o.nms
+      && q.strength > hits[i].strength * o.nmsRatio);
     const idx = hits.map((h, i) => i).filter(i => local(i) && (hits[i].strength >= o.floor * medAll || isForced(hits[i].t))
       && hits[i].t >= start + o.Lmin && hits[i].t <= end - 0.13 && !inHold(hits[i].t));
     const rel = hits.map(h => h.strength / (median(hits.filter(q => Math.abs(q.t - h.t) < o.win).map(q => q.strength)) || 1));
+    // a hit ON the song's beat grid is a main beat (customer: "cut on all the beats"): it wins over an off-beat hit
+    const bts = o.beats || [];
+    const onBeat = (t) => { let lo = 0, hi = bts.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (bts[m] < t) lo = m + 1; else hi = m; }
+      return bts.length > 0 && Math.min(Math.abs(bts[lo] - t), lo ? Math.abs(bts[lo - 1] - t) : 9) <= 0.05; };
     const N = idx.length, best = new Float64Array(N).fill(-1e9), prev = new Int32Array(N).fill(-1), T = idx.map(i => hits[i].t);
     const holdEnd = (a, b) => holds.some(([s, e]) => a <= s + 1e-3 && a >= s - 1.0 - 1e-3 && Math.abs(b - e) < 0.02);   // base starts <= 1 s before the hold
     for (let a = 0; a < N; a++) {
       const i = idx[a];
-      const g = isForced(T[a]) ? 100 : Math.log(rel[i] / o.theta) + o.beta * Math.min(1, Math.max(0, (hr ? hr[i] || 0 : 0) / 6));
+      const g = isForced(T[a]) ? 100 : Math.log(rel[i] / o.theta) + o.beta * Math.min(1, Math.max(0, (hr ? hr[i] || 0 : 0) / 6))
+        + (onBeat(T[a]) ? o.beatB : 0);
       const tryFrom = (tp, v, b) => {
         const L = T[a] - tp; if (L < o.Lmin) return;
         const held = holdEnd(tp, T[a]);
@@ -460,7 +468,9 @@
       tryFrom(start, 0, -1);
       for (let b = a - 1; b >= 0; b--) if (best[b] > -1e8) tryFrom(T[b], best[b], b);
     }
-    const tailCost = (a) => (end - T[a] <= o.Lmax + o.endTol ? 0 : 20 + 20 * (end - T[a] - o.Lmax - o.endTol));
+    // the last shot runs to the end of the video: longer than a beat costs like any shot (no free 1.8 s tail over beats)
+    const tailCost = (a) => { const L = end - T[a];
+      return (L > Lt ? o.lam * Math.log(L / Lt) ** 2 : 0) + (L <= o.Lmax + o.endTol ? 0 : 20 + 20 * (L - o.Lmax - o.endTol)); };
     const cand = [...Array(N).keys()].filter(a => best[a] > -1e8);
     let a = cand.length ? cand.reduce((p, q) => (best[q] - tailCost(q) > best[p] - tailCost(p) ? q : p)) : -1;
     const out = [];
@@ -503,8 +513,9 @@
     const entries = [...(drops || []), ...loose].map(d => d.t);
     sets.sort((p, q) => p.drop - q.drop);
     sets.forEach((z, k) => {
-      // never reach back across an earlier bass entry (>= 1 s into the song) or the previous set's drop + 1 s
-      const floorT = Math.max(s0, ...entries.filter(t => t - s0 >= 1.0 && t < z.drop - 0.3), ...(k ? [sets[k - 1].drop + 1.0] : []));
+      // never reach back across an earlier bass entry (>= 1 s into the song) or the previous set's drop, and leave the
+      // first 1 s after it alone (SPEC A4: the new section has to land before the next build starts)
+      const floorT = Math.max(s0, ...entries.filter(t => t - s0 >= 1.0 && t < z.drop - 0.3).map(t => Math.min(t + 1.0, z.drop - 0.3)), ...(k ? [sets[k - 1].drop + 1.0] : []));
       const ok = (h) => h.strength >= 0.4 * medS && h.t <= z.drop - 0.30 && h.t >= floorT + 0.1;
       const core = hits.filter(h => ok(h) && h.t >= z.start + 0.1).sort((p, q) => q.strength - p.strength);
       const ext = hits.filter(h => ok(h) && h.t < z.start + 0.1 && h.t >= z.start - 1.5).sort((p, q) => q.t - p.t);
@@ -518,11 +529,17 @@
         chosen = [inPool[0], ...spaced(inPool.slice(1).sort((p, q) => q.strength - p.strength)).filter(h => Math.abs(h.t - inPool[0].t) >= 0.15).slice(0, 2)].sort((p, q) => p.t - q.t);
         const last = chosen[chosen.length - 1].t;
         outs = spaced(pool.filter(h => h.t >= last + 0.25 && h.t <= z.drop - 0.6).sort((p, q) => q.strength - p.strength)).slice(0, chosen.length - 1).sort((p, q) => p.t - q.t);
+        if (chosen.length === 3 && outs.length === 1) {   // one clean out-hit: 2 cards + 1 peel (gio style) beats a 3-card hold
+          chosen = chosen.slice(0, 2);
+          outs = spaced(pool.filter(h => h.t >= chosen[1].t + 0.25 && h.t <= z.drop - 0.6).sort((p, q) => q.strength - p.strength)).slice(0, 1);
+        }
         if (outs.length < chosen.length - 1 || (outs.length && outs[outs.length - 1].t > z.drop - 0.6)) outs = [];
       }
       if (chosen.length < 2) {   // HOLD mode: strongest core hits, then the nearest before the break
         chosen = [];
-        for (const h of [...core, ...ext]) { if (chosen.length >= 3) break; if (chosen.every(c => Math.abs(c.t - h.t) >= 0.15)) chosen.push(h); }
+        // every card in by 60 % of the stretch (from the base clip, ~ span0) - the stack then holds into the break
+        const lim60 = span0 + 0.6 * (z.drop - span0) + 0.05;
+        for (const h of [...core, ...ext]) { if (chosen.length >= 3) break; if (h.t <= lim60 && chosen.every(c => Math.abs(c.t - h.t) >= 0.15)) chosen.push(h); }
         chosen.sort((p, q) => p.t - q.t);
         outs = [];
       }
@@ -1048,23 +1065,50 @@
           .map(z => ({ ...z, dq: qAtT(z.drop) })).filter(z => z.dq != null);
         const medH = median(pool.map(h => h.strength)) || 1;
         const used = [];
+        // the held clip before a drop starts ON a hit at the start of the bass-less stretch (that cut is forced)
+        // (the last hit at / up to 0.5 s before the stretch starts, else the first one after it; never a hit within a min
+        // shot of a drop / bass entry, which is a forced cut itself)
+        const holdQs = [], style = type === 'dissolve' ? { Lmin: 0.5 } : {};   // a dissolve needs >= 0.5 s shots
+        const medRef = median(analysis.hits.map(h => h.strength)) || 1;
+        const Lm = style.Lmin || CUT.Lmin, entriesT = [...drops, ...loose].map(d => d.t);
+        const snapHold = (t0, dropT, lo = -Infinity) => {
+          if (t0 - audioStart < 1.0) return t0;   // the stretch starts the video: the held clip may start with it
+          const okH = (x) => x.strength >= CUT.floor * medRef && x.t >= audioStart + Lm && x.t <= dropT - 0.4 && !entriesT.some(e => Math.abs(x.t - e) > 0.003 && Math.abs(x.t - e) < Lm);
+          const h = pool.filter(x => okH(x) && x.t >= Math.max(t0 - 0.5, lo) && x.t <= t0 + 0.05).pop() || pool.find(x => okH(x) && x.t > t0 && x.t <= t0 + 0.5);
+          return h ? h : t0;   // a pool hit (its cut gets forced by useHold) or a plain time
+        };
+        const loFor = (dropT) => Math.max(audioStart, ...entriesT.filter(t => t < dropT - 0.3).map(t => t + Lm), ...holds.filter(([a, e]) => e < dropT).map(([a, e]) => e + Lm));
+        const useHold = (x) => { if (typeof x === 'number') return x; holdQs.push(x.q); return x.t; };
         for (const z of sets) {
           const dropT = tAt(z.dq);
-          if (useStacks) holds.push([z.holdStart, dropT]);
-          else if (z.kind === 'drop') holds.push([z.start, dropT]);   // basic / dissolve: one clip through the pre-drop stretch
+          // overlay: the base clip runs from the start of the bass-less stretch (or the cut before the cards, if later)
+          if (useStacks) {
+            const sh = z.kind === 'drop' ? snapHold(z.start, dropT, loFor(dropT)) : z.holdStart, st = typeof sh === 'number' ? sh : sh.t;
+            holds.push([st < z.holdStart ? useHold(sh) : z.holdStart, dropT]);
+          } else if (z.kind === 'drop') holds.push([useHold(snapHold(z.start, dropT, loFor(dropT))), dropT]);   // basic / dissolve: one clip through the pre-drop stretch
           else continue;
           used.push(z);
         }
+        // every other strict drop (no set: past the 2-set cap, too close to another set) gets its held clip too
+        for (const d of drops) {
+          const dq = qAtT(d.t); if (dq == null) continue;
+          const dropT = tAt(dq);
+          if (dropT >= endT - 0.3 || used.some(z => Math.abs(tAt(z.dq) - dropT) < 0.02)) continue;
+          const prevE = entriesT.filter(t => t < dropT - 0.3).reduce((m, t) => Math.max(m, t + 0.3), audioStart);
+          const t0 = Math.max(d.preStart ?? dropT, dropT - SETS.maxWin, prevE);
+          if (dropT - t0 < SETS.minWin || holds.some(([a, e]) => t0 < e && dropT > a)) continue;
+          holds.push([useHold(snapHold(t0, dropT, loFor(dropT))), dropT]);
+        }
         const inHoldZone = (t) => holds.some(([a, e]) => t > a - 0.02 && t < e + 0.3);
-        const fq = [...used.map(z => z.dq),
+        const fq = [...used.map(z => z.dq), ...holdQs,
           ...[...drops, ...loose.filter(d => d.strength >= 1.5 * medH)].filter(d => d.t < endT - 0.3 && !inHoldZone(d.t)).map(d => qAtT(d.t))]
           .filter(q => q != null);
         const forced = [...new Set(fq)].map(tAt);
-        const style = type === 'dissolve' ? { Lmin: 0.5 } : {};   // a dissolve needs >= 0.5 s shots
-        const times = selectCuts(pool, hr, P, { start: audioStart, end: endT, forced, holds, ...style });
+        const ref = [...analysis.hits, ...[...(analysis.drops || []), ...(analysis.loose || [])].filter(d => d.added)];
+        const times = selectCuts(pool, hr, P, { start: audioStart, end: endT, forced, holds, ref, beats: beats.map(b => b.t), ...style });
         const chosenT = new Set(times);
         for (const q of [...REQ.keys()]) if (!chosenT.has(tAt(q))) REQ.delete(q);
-        for (const q of fq) dropQs.add(q);
+        for (const q of fq) if (!holdQs.includes(q)) dropQs.add(q);   // a hold start is a plain cut, not a drop
         cutMinShot = style.Lmin || CUT.Lmin;
         if (useStacks) {
           // each set's base = the cut just before its hold (or the video start): held, uncut, to the drop
@@ -1180,11 +1224,12 @@
         const tilt = [[2, 5, 1], [10, 14, -1], [13, 17, 1]];
         // cards the frame grid can show (the base alone >= 6 frames first, cards >= minFrames apart); a dropped card
         // takes its peel hit with it (the stack and the peel always match: n cards, n - 1 peels)
-        const cqs = [];
+        const cqs = [], lim60 = startFrame + 0.6 * (nextFrame - startFrame) + 1;   // every card in by 60 % of the base clip
         for (const cq of st.cards) {
           const f = frameOf(tAt(cq)), lf = cqs.length ? frameOf(tAt(cqs[cqs.length - 1])) : startFrame;
-          if (cardOk(cq) && f - lf >= (cqs.length ? minFrames : 6)) cqs.push(cq);
+          if (cardOk(cq) && f - lf >= (cqs.length ? minFrames : 6) && f <= lim60) cqs.push(cq);
         }
+        if (cqs.length < 2) cqs.length = 0;   // a set is 2-3 cards; fewer: the base clip is just held
         const n = cqs.length;
         const peelQ = (st.peel || []).length >= n - 1 && n > 1 ? st.peel.slice(st.peel.length - (n - 1)) : [];
         const peelF = peelQ.map(q => frameOf(tAt(q)));
@@ -1214,9 +1259,11 @@
         if (slot.cards.length && slot.cards[0].fade_frames && slot.cards.slice(1).some(c => c.end_frame > slot.cards[0].end_frame - slot.cards[0].fade_frames)) {
           slot.cards.forEach(c => { c.end_frame = nextFrame; delete c.fade_frames; delete c.peel_on; });   // can't peel cleanly: hold
         }
-        slot.overlay = 'stack';
-        slot.set_mode = slot.cards.some(c => c.peel_on != null) ? 'peel' : 'hold';
-        slot.drop_frame = nextFrame;
+        if (slot.cards.length) {
+          slot.overlay = 'stack';
+          slot.set_mode = slot.cards.some(c => c.peel_on != null) ? 'peel' : 'hold';
+          slot.drop_frame = nextFrame;
+        }
       } else if (cardMoments.has(c.q)) {
         // the middle beat always gets a card (every beat is hit); the half beats only where the song hits
         let last = startFrame;
