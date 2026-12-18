@@ -374,6 +374,22 @@ def blend(dst, layer):
     return dst
 
 
+def soft(img, sigma):
+    """Soft defocus (gio-style transitions: no directional streaks, no shake)."""
+    return cv2.GaussianBlur(img, (0, 0), sigma) if sigma > 0 else img
+
+
+def ghost_in(new, prev, k, S):
+    """gio-style cut (user 2026-12-18 "stop the shake, do as the gio edit does"): on the hit frame the new clip is
+    already 70% in, soft, with a ghost of the old one; next frame lightly soft; then sharp."""
+    if k == 0:
+        a = soft(new, S / 90)
+        return a if prev is None else cv2.addWeighted(a, 0.7, soft(prev, S / 70), 0.3, 0)
+    if k == 1:
+        return soft(new, S / 260)
+    return new
+
+
 def motion_blur(img, horizontal=True, length=45):
     k = np.zeros((length, length), np.float32)
     if horizontal:
@@ -783,12 +799,9 @@ def main():
         r, k = u['ref'], f - u['start']
         sq = base(si, f)
         t, tf = r.get('trans'), r.get('trans_frames', 0)
-        if t is None:
-            if blur and k == 0 and si > 0:
-                sq = motion_blur(sq, horizontal=bool(flip))
-        elif t == 'blur':
-            if k == 0 and si > 0:
-                sq = motion_blur(sq, horizontal=bool(flip))
+        if t is None or t == 'blur':
+            if (blur or t == 'blur') and k <= 1 and si > 0:
+                sq = ghost_in(sq, base(si - 1, f) if k == 0 else None, k, S)
         elif k < tf:
             p = (k + 1) / (tf + 1)                 # 0..1 through the transition
             e = 1 - (1 - p) ** 2                   # ease out
@@ -844,9 +857,12 @@ def main():
         for key, s2 in live_cards.items():
             k2 = f - s2.u['start']
             img = s2.get(k2)
-            if (blur or plan.get('transition') == 'per-slot') and k2 == 0:
-                img = motion_blur(img, horizontal=bool((s2.u['start'] // 3) % 2))
-            blend(sq, card_layer(img, s2.u['ref'], S))
+            lay = card_layer(img, s2.u['ref'], S)
+            if (blur or plan.get('transition') == 'per-slot') and k2 <= 1:
+                # gio-style card entry: fades in soft and ghosted over 2 frames, then sharp (no streak, no shake)
+                lay = card_layer(soft(img, img.shape[0] / (70 if k2 == 0 else 220)), s2.u['ref'], S)
+                lay = (lay[0], lay[1] * (0.6 if k2 == 0 else 0.88), lay[2])
+            blend(sq, lay)
         for layer, c0, c1, _ in caps:
             if c0 <= f < c1:
                 blend(sq, layer)

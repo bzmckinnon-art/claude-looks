@@ -38,7 +38,7 @@
    *   intro        ref #1 opening: a base clip with tilted face "cards" stacked on it on every
    *                half/quarter beat for ~2 s, then the base alone for the last beat, then the body
    *   midCards     one card moment around 55% of the song (cards over a full-frame clip)
-   *   transition   'blur': the first frame of every new clip / card is motion-blurred (whip-in, ref #1)
+   *   transition   'blur': every new clip / card comes in soft and ghosted for 1-2 frames (gio edit; no shake)
    *   alternate    alternate m/f categories per slot;  singleSubject: one person only
    */
   const EDIT_TYPES = {
@@ -694,9 +694,9 @@
     let bodyStartQ = 0, introCards = [], introClearQ = null;
     // Overlay family (user rule 2026-12-15): card STACKS on the song's runs of best beats replace the old fixed intro
     // stack / mid-song moment / pops. The clip behind a stack stays the same while a card lands on every best beat and
-    // best half beat of the run (up to MAX_STACK); at the first weak beat the cards clear and normal cuts resume.
+    // (sets: at most MAX_CARDS cards, at most MAX_SETS sets a video, on the best hits only, placed by the song.)
     const useStacks = T.style !== 'genetics' && !!(T.intro || T.midCards || T.everyBar);
-    const MIN_STACK = 3, MAX_STACK = 6;
+    const MAX_CARDS = 3, MAX_SETS = 2;   // user rule 2026-12-18: a card set has at most 3 cards, a video at most 2 sets
     if (T.intro && !useStacks) {
       // intro ends on the first downbeat 1.6-3.2 s in (else the first beat after 1.8 s)
       let e = beats.findIndex(b => b.downbeat && b.t - audioStart >= 1.6 && b.t - audioStart <= 3.2);
@@ -771,82 +771,63 @@
     const stacks = new Map();
     let pickupStack = null;   // a run on the song's first beat: the pickup clip (before beat 1) is its base
     if (useStacks && hitMode) {
-      // stacks on runs of the song's BEST hits (top quarter of its strong hits): consecutive hits, each a best one, no
-      // more than a beat apart. The clip behind starts on the cut just before the run and holds; a card on each hit.
+      // CARD SETS (user rules 2026-12-18): at most MAX_SETS sets in the whole video, at most MAX_CARDS cards each,
+      // ONLY on the song's best beats, and a whole set lasts ONE clip of ONE beat: the clip starts on a best hit, 2-3
+      // cards stack in fast during that beat (on the hits the song has inside it), and on the next beat the cards
+      // clear with the next cut. No fixed places (start / middle / end): every possible set is scored from the song
+      // and the strongest moments win.
       cardMoments.clear(); pops.clear();
       const qs = [...REQ.keys()].sort((a, b) => a - b);
       const st = qs.map(q => REQ.get(q)).sort((a, b) => a - b);
-      // best = the song's loud hits: its top quarter, or every hit at >= 60% of its loudest ones (songs whose big
-      // hits come in pairs/groups, e.g. 808 booms, have more best hits than a quarter)
       const pq = (f) => (st.length ? st[Math.floor(f * (st.length - 1))] : 1);
+      // best = the song's loud hits: its top quarter, or every hit at >= 60% of its loudest ones
       const BEST = Math.max(1.0, Math.min(pq(0.75), 0.6 * pq(0.95)));
-      const pickupOk = !startOnFirstBeat && (REQ.size ? frameOf(tAt(Math.min(...REQ.keys()))) : frameOf(beats[0].t)) >= minFrames;
-      let prevEnd = -Infinity;
-      for (let k = 0; k < qs.length; k++) {
-        if (REQ.get(qs[k]) < BEST) continue;
-        // the stretch where the song's best hits come close together (<= 1 beat between best hits): every hit inside
-        // it gets a card (so none is missed) and the stack ends when the best hits stop (user: "until those best beats
-        // finish"); at least 2 best hits and MIN_STACK cards, at most MAX_STACK
-        let j = k, lastBest = k;
-        for (let m = k + 1; m < qs.length && m - k < MAX_STACK; m++) {
-          if (qs[m] - qs[lastBest] > 4) break;
-          if (REQ.get(qs[m]) >= BEST) { lastBest = m; j = m; }
+      // one beat as counted in a TikTok edit (100-200 BPM): a slow tempo reading counts its half beats
+      const beatLen = P > 0.6 ? P / 2 : P;
+      // tier 0: the set's clip starts on one of the song's best hits, every card is on a good hit (>= the song's
+      // median hit) and the clip lasts about one beat. Looser tiers are only used when the song has no moment for a
+      // stricter one (an Overlay edit always has a card set).
+      const findSets = (bMin, cMin, endTol) => {
+        const out = [];
+        for (let k = 0; k < qs.length; k++) {
+          const B = qs[k];
+          if (REQ.get(B) < bMin || frameOf(tAt(B)) < minFrames) continue;
+          // the clip lasts one beat: it ends on the first hit about a beat later (the next cut is on a real hit)
+          let e = k + 1;
+          while (e < qs.length && tAt(qs[e]) < tAt(B) + 0.85 * beatLen) e++;
+          const t1 = e < qs.length ? tAt(qs[e]) : endT;
+          if (t1 > tAt(B) + endTol * beatLen) continue;                     // no hit to end the beat on: no set
+          const inner = qs.slice(k + 1, e);                                 // the song's hits inside that beat
+          if (!inner.length || inner.length > MAX_CARDS - 1) continue;    // 2-3 cards, each on a real hit
+          if (inner.some(q => REQ.get(q) < cMin)) continue;
+          const cards = [B, ...inner];                                      // the first card lands with the clip
+          const end = e < qs.length ? qs[e] : null;
+          if (frameOf(t1) - frameOf(tAt(cards[cards.length - 1])) < minFrames) continue;   // the last card is seen
+          out.push({ base: B, cards, end, t0: tAt(B), t1, score: REQ.get(B) + inner.reduce((a, q) => a + REQ.get(q), 0) });
         }
-        let run = qs.slice(k, j + 1);
-        const nBest = run.filter(q => REQ.get(q) >= BEST).length;
-        // fewer than MIN_STACK: the real hits right after the best ones (each within a beat of the last card) join
-        // the stack, so it reaches 3 cards; every card is still on a real hit
-        while (nBest >= 2 && run.length < MIN_STACK && j + 1 < qs.length && qs[j + 1] - qs[j] <= 4) { j++; run.push(qs[j]); }
-        if (run.length > MAX_STACK) { run = run.slice(0, MAX_STACK); j = qs.indexOf([...run].reverse().find(q => REQ.has(q))); }
-        if (run.length < MIN_STACK || nBest < 2) { k = j; continue; }
-        // base: the latest cut position before the run (the previous hit or beat), at least minFrames before it
-        const first = run[0];
-        let base = null;
-        for (let b = first - 1; b >= Math.max(prevEnd, first - 8, 0); b--) {
-          if (REQ.has(b) && frameOf(tAt(first)) - frameOf(tAt(b)) >= minFrames && frameOf(tAt(b)) >= 0) { base = b; break; }   // a real hit
-        }
-        if (base === null && first < 8 && pickupOk && prevEnd < 0 && frameOf(tAt(first)) >= minFrames) base = -1;
-        if (base === null) { k = j; continue; }
-        // end: the next real hit after the run, where normal cuts resume (none left: the stack runs to the end)
-        const last = run[run.length - 1];
-        const nextHit = qs.find(q => q > last);
-        let end = nextHit != null ? nextHit : last + 1;
-        if (nextHit == null) while (tAt(end) < lastCutT) end++;
-        if (base === -1) pickupStack = { cards: run, end };
-        else stacks.set(base, { cards: run, end });
-        prevEnd = end;
-        k = j;
+        return out;
+      };
+      // a stricter tier is always used when the song has any moment for it; a looser one only when it has none
+      const tiers = [[BEST, 1.0, 1.35], [Math.max(1.0, pq(0.75)), 0.7, 1.35], [BEST, 1.0, 1.7],
+                     [Math.max(1.0, pq(0.75)), 0.7, 1.7], [1.0, 0.5, 2.0]];
+      let cands = [];
+      for (const [bMin, cMin, tol] of tiers) { cands = findSets(bMin, cMin, tol); if (cands.length) break; }
+      cands.sort((x, y) => y.score - x.score || y.cards.length - x.cards.length);
+      const chosen = [], gapS = Math.max(2, 0.2 * (endT - audioStart));
+      for (const c of cands) {
+        if (chosen.length >= MAX_SETS) break;
+        if (chosen.some(o => c.t0 < o.t1 + gapS && o.t0 < c.t1 + gapS)) continue;   // apart from each other
+        chosen.push(c);
+      }
+      for (const c of chosen) {
+        let end = c.end;
+        if (end == null) { end = c.cards[c.cards.length - 1] + 1; while (tAt(end) < lastCutT) end++; }
+        stacks.set(c.base, { cards: c.cards, end });
       }
       if (pickupStack) bodyCuts[0] = pickupStack.end;
     } else if (useStacks) {
+      // no hits found in the song: no good beats to put cards on
       cardMoments.clear(); pops.clear();
-      const best = (q) => hitAt(q) >= CARD_HIT;
-      const pickupOk = !startOnFirstBeat && frameOf(beats[0].t) >= minFrames;
-      let prevEnd = 0;
-      for (let i = 0; i < beats.length; i++) {
-        if (!best(4 * i) || beatT(i) >= lastCutT) continue;
-        let base = 4 * i - 4;
-        const cards = [];
-        if (i === 0 && pickupOk) base = -1;
-        else if (base < prevEnd) {   // no free beat before the run: its first beat is the cut, cards from the next best
-          base = 4 * i;
-        }
-        let q2 = base === 4 * i ? 4 * i + 2 : 4 * i, end = null;
-        for (; tAt(q2) < lastCutT; q2 += 2) {
-          if (q2 % 4 === 0 && !best(q2)) { end = q2; break; }        // first weak beat: the stack ends, a cut here
-          if (best(q2)) {
-            if (cards.length >= MAX_STACK) { end = q2 % 4 === 0 ? q2 : q2 + 2; break; }
-            cards.push(q2);
-          }
-        }
-        if (end === null) end = q2 % 4 === 0 ? q2 : q2 + 2;
-        if (cards.length < MIN_STACK) { continue; }   // a stack is 3-6 cards: fewer best beats in a row get normal cuts
-        if (base === -1) pickupStack = { cards, end };
-        else stacks.set(base, { cards, end });
-        prevEnd = end;
-        i = Math.max(i, end / 4 - 1);
-      }
-      if (pickupStack) bodyCuts[0] = pickupStack.end;
     }
     const nextMoment = (q) => { let m = null; for (const c of [...cardMoments, ...pops, ...stacks.keys()]) if (c > q && (m === null || c < m)) m = c; return m; };
     let q = bodyCuts[0];
@@ -965,7 +946,7 @@
         slot.intro_clear_frame = clearF;
       } else if ((c.kind === 'pickup' && pickupStack) || stacks.has(c.q)) {
         const st = c.kind === 'pickup' ? pickupStack : stacks.get(c.q);
-        let last = startFrame;
+        let last = startFrame - minFrames;   // a set's first card may land with its clip (on the same best hit)
         for (const cq of st.cards) {
           if (!cardOk(cq)) continue;
           const f = frameOf(tAt(cq));
@@ -997,8 +978,8 @@
     let captions = null;
     const capLines = o.text && String(o.text).trim() ? String(o.text).replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean) : [];
     if (T.transition === 'blur') {
-      // overlay family: hard hits whip in (motion blur); soft beats melt in (ghost double exposure), like the overlay
-      // inspiration edits. Decided per cut from the customer's song.
+      // overlay family, like the gio edit: hard hits come in with a soft ghosted defocus (render ghost_in, no
+      // streaks, no shake); soft beats melt in (ghost double exposure). Decided per cut from the customer's song.
       slots.forEach((sl, k) => {
         if (k === 0) return;
         const q = cuts[k].q;

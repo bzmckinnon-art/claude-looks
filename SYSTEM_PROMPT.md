@@ -68,7 +68,7 @@ hit (>= 0.8x, 0.7x) / soft (< 0.6-0.7x).
 | style | what it does | right for |
 |---|---|---|
 | **Basic** | Just clips: full-frame face shots, hard cuts on every beat (plus half-beat cuts where the song hits). No cards, no effects. | Any song; when the clips should speak for themselves. |
-| **Overlay** | Tilted photo cards that stack and twist over the person's face. A **card stack** (3-6 cards) comes up only where the song has a run of its **best beats** (hits in the song's own top quarter): the clip behind stays the same while a card lands on each best beat / best half beat of the run; when the best hits stop the cards clear and normal clips cut on every real hit again. Fewer than 3 best beats in a row get normal cuts. **Whip blur** on hard cuts and a **ghost dissolve** on soft beats. Card position and size vary but always cover the face. | Any song, any tempo: picking Overlay always gives cards, placed only on the song's best beats (lots of overlays in the notes = a card stack on every bar where the song hits). |
+| **Overlay** | Tilted photo cards that stack over the person's face in **card sets** (rules, user 2026-12-18): at most **2 sets** in a video, at most **3 cards** a set, and a whole set lasts **one clip of one beat**: the clip starts on one of the song's best hits, 2-3 cards stack in fast on the hits inside that beat, and the cards clear with the next cut. Sets are placed by the song only (its strongest moments, scored from its hits; never fixed at the start / middle / end); a song with one strong moment gets one set. Transitions like the gio edit: a soft ghosted defocus into each new clip and card (no streaks, no shake); soft beats melt in. Card position and size vary but always cover the face. | Any song, any tempo: picking Overlay always gives at least one card set, on the song's best moment. |
 | **Genetics** | Story edit, **written for each order** from the requested edit (`engine/story.py`): whatever the customer types (“t1 smiles”, “its over for you”, a person) becomes a story with a hook, a middle that builds and an ending. Claude writes it when `ANTHROPIC_API_KEY` is set (model `claude-opus-5-5`); without a key, or if that fails, the template library writes it, so an order never fails. Each chapter has its own caption, its own Pinterest search and a close-up on what the story is about (eyes, mouth, jaw, face). Chapters on the bars: **hook** (dissolves, flash on big hits), **rating ladder** (slanted slide-ins, one item per beat), **close-ups** (push-in zoom, flash into the chapter), **cards** (fast songs / lots of overlays only), **two panels on white** (the request vs a respectful contrast: smiling vs straight face, never a “bad” face), **outro**. A short song keeps the most important chapters (hook and outro always). If the customer types lines, those are the captions exactly as typed (“a > b > c” = ladder, “x vs y” = panels) and the story only picks the clips. Generated captions never insult or mock anyone and never use banned words. | Any idea, feature or person told as a story: “t1 smiles”, “hunter eyes”, “its over for you”, “the genetic lottery”. |
 | **Dissolve** | Every clip melts into the next (double exposure), fade-in from black, **dark dip** on every second downbeat that the song accents, slow push-in on the last clip. | Slow, moody, emotional songs. |
 | **Split** | Matched to the Split inspiration edit: a **new GIF on every beat** (never jump cuts, punch-ins or zooms). **Start: a slow zoom-in from a small box** that lands full size exactly on a beat (the first beat at least 0.5 s in), then holds to the next beat. **At most 3 hard split screens, only on the song's biggest beats** (the strongest hits, well above the song's usual beat, at least a bar apart): the new clip snaps into one half on the beat, the whole frame a third of a beat later (left, right, top). **No flashes.** Every other beat a hard cut. | One person, any song with a clear beat. |
@@ -89,19 +89,17 @@ Inspiration edits are read for their style only; their captions are never reused
 * **Body:** a new clip on **every beat** (every half beat when the beat is longer than 0.56 s), plus extra half-beat cuts on real off-beat hits,
   and a faster stutter on the 2 beats before every phrase downbeat. Clips last about 0.3–0.5 s.
 * **Mid-song card moment:** around 55% of the song, cards land on the half beats over a full-frame clip.
-* **Whip-in:** the first frame of every new clip or card is motion-blurred. The picture never fades; only the song fades out over its last 2 s.
+* **Ghost-in (gio edit):** every new clip or card comes in soft and ghosted for 1-2 frames, then sharp; no directional streaks or shake. The picture never fades; only the song fades out over its last 2 s.
 
 Edit types the notes can switch to: `rapid` (“faster cuts”), `slow-burn` (“slower cuts”: one clip per beat),
 `montage` (“no overlay cards”). `versus` alternates male and female categories. A single named person uses the `muse` type,
 which is the overlay style with one person only.
 
-**Overlay cards come with the Overlay style, on any song:** when the customer picks Overlay, the card-stack intro and the
-mid-song card moment are always used, whatever the tempo (the old 115 BPM rule was removed by the user on 2026-12-15).
-The song decides WHERE: card stacks (3-6 cards) only on the song's runs of best beats (top quarter of its own hits);
-every other beat gets a normal cut. The other styles (Basic, Genetics, Dissolve, Split) have no cards. Every beat is
-still cut. When the customer's notes ask for “lots of overlays”, cards stack in on every bar where the song hits;
-“no overlay cards” turns them off. An inspiration edit can set the cut pace (faster/slower than our normal pace)
-and can turn cards off when it has none. Notes always win over the inspiration.
+**Overlay cards come with the Overlay style, on any song:** when the customer picks Overlay there is always at least
+one card set, whatever the tempo. The song decides WHERE and HOW MANY: at most 2 sets of at most 3 cards, each set one
+beat long, on the song's strongest moments (stricter tiers first: best hit + good hits within one beat; looser only
+when a song has no such moment). Everything else gets normal cuts on the real hits. “No overlay cards” turns them
+off. An inspiration edit can set the cut pace and can turn cards off when it has none. Notes always win.
 **Overlay cards are photos (rule, user 2026-12-18):** every card uses a still Pinterest photo of the requested
 person/category (searched on the spot with the GIFs, `fetch_pinterest.py --images`), never a GIF, unless no usable
 photo is left. Photos are vetted like GIFs (clear face found by two detectors, one person, close/medium shot, no text
